@@ -1,0 +1,86 @@
+# PiBop CI gates.
+# Hardened following the danalec/rgx & danalec/rgy repository CI policy:
+# - Read-only token permissions baseline (`contents: read`).
+# - Every checkout drops credentials (`persist-credentials: false`).
+# - Fork PRs from external contributors are blocked at both repository policy
+#   (`all_external_contributors`) and job level (`author_association` gate).
+# - Named runner images (no `-latest` drift) and explicit job timeouts.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['ci/**']
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    timeout-minutes: 10
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run unit and integration tests
+        run: node --test tests/pibop.test.mjs
+
+      - name: Verify TypeScript sticky-model extension loads cleanly
+        run: |
+          node --experimental-strip-types -e "import ext from './src/remember-model.ts'; if (typeof ext !== 'function') throw new Error('bad export');"
+
+      - name: Check shell scripts & run isolated install.sh smoke test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n install.sh
+          bash -n bin/pibop-model-server.sh
+          TMP_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME"' EXIT
+          PIBOP_BIN_DIR="$TMP_HOME/bin" ./install.sh --pi-dir "$TMP_HOME/pi" --no-service --no-start
+          test -x "$TMP_HOME/bin/pibop"
+          "$TMP_HOME/bin/pibop" --version
+          PIBOP_BIN_DIR="$TMP_HOME/bin" ./install.sh --uninstall --pi-dir "$TMP_HOME/pi" --no-service
+          test ! -e "$TMP_HOME/bin/pibop"
+
+      - name: Check PowerShell installer syntax & run isolated smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path './install.ps1').Path, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          $tmp = Join-Path $env:RUNNER_TEMP ('pibop-smoke-' + [guid]::NewGuid().ToString('N'))
+          $piDir = Join-Path $tmp 'pi'
+          try {
+            node bin/pibop.mjs install --pi-dir $piDir --no-service --no-start
+            if (-not (Test-Path (Join-Path $piDir 'mcp.json'))) { throw 'mcp.json not created' }
+            if (-not (Test-Path (Join-Path $piDir 'models.json'))) { throw 'models.json not created' }
+            if (-not (Test-Path (Join-Path $piDir 'settings.json'))) { throw 'settings.json not created' }
+            node bin/pibop.mjs uninstall --pi-dir $piDir --no-service
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+          }

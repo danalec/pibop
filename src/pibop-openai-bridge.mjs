@@ -6,7 +6,6 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import {
   DEFAULT_HOST,
@@ -18,6 +17,7 @@ import {
   normalizeThinking,
   recordUsage,
   resolveAcpExe,
+  spawnAcp,
 } from './pibop-shared.mjs';
 
 const HOST = process.env.VIBE_MODEL_HOST || DEFAULT_HOST;
@@ -81,7 +81,7 @@ function resetAcpState(reason) {
 function ensureAcp() {
   if (acp) return acp;
   log('spawning', ACP_EXE);
-  const child = spawn(ACP_EXE, [], {
+  const child = spawnAcp(ACP_EXE, {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     cwd: DEFAULT_CWD,

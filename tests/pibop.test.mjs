@@ -31,7 +31,8 @@ function makeTempDir(prefix = 'pibop-test-') {
 
 function createMockAcp(dir) {
   const scriptPath = path.join(dir, 'mock-vibe-acp.mjs');
-  const binPath = path.join(dir, 'mock-vibe-acp');
+  const isWin = process.platform === 'win32';
+  const binPath = path.join(dir, isWin ? 'mock-vibe-acp.cmd' : 'mock-vibe-acp');
 
   const script = `#!/usr/bin/env node
 import readline from 'node:readline';
@@ -140,8 +141,12 @@ rl.on('line', (line) => {
 });
 `;
   fs.writeFileSync(scriptPath, script, 'utf8');
-  fs.writeFileSync(binPath, `#!/usr/bin/env bash\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8');
-  fs.chmodSync(binPath, 0o755);
+  if (isWin) {
+    fs.writeFileSync(binPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf8');
+  } else {
+    fs.writeFileSync(binPath, `#!/usr/bin/env bash\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8');
+    fs.chmodSync(binPath, 0o755);
+  }
   return binPath;
 }
 

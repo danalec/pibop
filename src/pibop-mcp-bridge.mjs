@@ -2,13 +2,13 @@
 // Zero external dependencies: both sides speak newline-delimited JSON-RPC 2.0.
 // pi spawns this file from ~/.pi/agent/mcp.json; vibe-acp is spawned lazily on first call.
 
-import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import {
   VERSION,
   defaultUsageLog,
   recordUsage,
   resolveAcpExe,
+  spawnAcp,
 } from './pibop-shared.mjs';
 
 const ACP_EXE = resolveAcpExe();
@@ -45,7 +45,7 @@ function resetAcpState(reason) {
 function ensureAcp() {
   if (acp) return acp;
   log('spawning', ACP_EXE);
-  const child = spawn(ACP_EXE, [], {
+  const child = spawnAcp(ACP_EXE, {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     cwd: DEFAULT_CWD,

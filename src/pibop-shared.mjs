@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 export const VERSION = '1.0.0';
 export const DEFAULT_HOST = '127.0.0.1';
@@ -195,6 +196,14 @@ export function resolveAcpExe(env = process.env) {
   }
 
   return process.platform === 'win32' ? 'vibe-acp.exe' : 'vibe-acp';
+}
+
+export function spawnAcp(acpExe, options = {}) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(acpExe)) {
+    const comspec = process.env.ComSpec || 'cmd.exe';
+    return spawn(comspec, ['/d', '/s', '/c', acpExe], options);
+  }
+  return spawn(acpExe, [], options);
 }
 
 export function resolvePiAgentDir(env = process.env) {
