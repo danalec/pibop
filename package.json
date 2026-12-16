@@ -1,0 +1,47 @@
+{
+  "name": "pibop",
+  "version": "1.0.0",
+  "description": "Cowboy Bebop-style MCP & OpenAI bridge between the pi coding agent and Mistral Vibe. Featuring Mayu.",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/danalec/pibop",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/danalec/pibop.git"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "pibop": "bin/pibop.mjs"
+  },
+  "scripts": {
+    "start": "node src/pibop-openai-bridge.mjs",
+    "mcp": "node src/pibop-mcp-bridge.mjs",
+    "install:pi": "node bin/pibop.mjs install",
+    "uninstall:pi": "node bin/pibop.mjs uninstall",
+    "status": "node bin/pibop.mjs status",
+    "doctor": "node bin/pibop.mjs doctor",
+    "test": "node --test tests/pibop.test.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "install.sh",
+    "install.ps1",
+    "install.cmd",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "keywords": [
+    "pi",
+    "pi-coding-agent",
+    "mistral-vibe",
+    "acp",
+    "mcp",
+    "openai-bridge",
+    "cowboy-bebop",
+    "mayu"
+  ]
+}

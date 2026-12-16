@@ -1,0 +1,43 @@
+PROPRIETARY BRAND & ARTWORK LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2026 PiBop Author (danalec). All Rights Reserved.
+
+1. Scope of Protected Assets
+   This license governs exclusively the following brand and visual assets
+   ("Protected Assets"):
+   - The mascot character "Mayu" (the sassy Shiba Inu character design and
+     likeness);
+   - All logos, wordmarks, banners, icons, and illustrations located under
+     `assets/` (including `assets/pibop-logo.png`, `assets/pibop-icon.png`,
+     `assets/pibop-icon.ico`, and any resized, re-encoded, cropped, or
+     derivative versions thereof).
+
+2. Explicit Exclusion from Open-Source Licenses
+   The Protected Assets are STRICTLY EXCLUDED from the MIT and Apache-2.0
+   licenses that cover the PiBop source code. No rights or licenses — express,
+   implied, or otherwise — are granted to the Protected Assets under
+   `LICENSE-MIT` or `LICENSE-APACHE`.
+
+3. Prohibited Uses (No Sharing, No Redistribution, No Derivatives)
+   Without prior, explicit, written permission from the copyright holder,
+   you MAY NOT:
+   - Share, copy, publish, re-host, mirror, or redistribute the Protected
+     Assets in whole or in part, whether commercially or non-commercially;
+   - Include the Protected Assets in forks, downstream packages, installers,
+     container images, or redistributed builds of PiBop;
+   - Modify, trace, edit, remix, or create derivative works based on the
+     Protected Assets or the Mayu character;
+   - Use the Protected Assets as an icon, logo, avatar, mascot, or trademark
+     for any other software, website, product, or service;
+   - Scrape, ingest, or use the Protected Assets for machine-learning / AI
+     dataset collection, fine-tuning, or model training.
+
+4. Requirement for Forks and Redistributions
+   If you fork, package, or redistribute the PiBop source code under MIT or
+   Apache-2.0, you MUST remove the `assets/` directory and all copies of the
+   Protected Assets prior to redistribution, and replace them with your own
+   original branding if desired.
+
+5. Reservation of Rights
+   All right, title, and interest in and to the Protected Assets remain
+   exclusively with the copyright holder.
