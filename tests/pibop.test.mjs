@@ -29,6 +29,29 @@ function makeTempDir(prefix = 'pibop-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+async function stopChildAndClean(child, dir) {
+  if (child && child.exitCode === null) {
+    await new Promise((resolve) => {
+      const done = () => resolve();
+      child.once('close', done);
+      try {
+        child.kill('SIGTERM');
+      } catch {}
+      setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        resolve();
+      }, 1500).unref();
+    });
+  }
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch {
+    // Ignore transient Windows handle lock on temp dir after child termination.
+  }
+}
+
 function createMockAcp(dir) {
   const scriptPath = path.join(dir, 'mock-vibe-acp.mjs');
   const isWin = process.platform === 'win32';
@@ -285,8 +308,7 @@ test('pibop-mcp-bridge: stdio MCP lifecycle, thought separation, usage log, and 
     const recovered = await rpc('tools/call', { name: 'pibop_new', arguments: {} });
     assert.match(recovered.result.content[0].text, /sessionId: sess_1/);
   } finally {
-    child.kill('SIGTERM');
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await stopChildAndClean(child, tmp);
   }
 });
 
@@ -402,8 +424,7 @@ test('pibop-openai-bridge: health, models, streaming, tool forwarding, and histo
     assert.match(streamText.text, /"total_tokens":20/);
     assert.match(streamText.text, /data: \[DONE\]/);
   } finally {
-    child.kill('SIGTERM');
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await stopChildAndClean(child, tmp);
   }
 });
 
@@ -503,6 +524,6 @@ test('pibop-installer: install, preserve existing pi configs, doctor, idempotenc
     assert.equal(settingsAfter.defaultProvider, 'custom');
   } finally {
     await stopServer({ piAgentDir: piDir });
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await stopChildAndClean(null, tmp);
   }
 });
