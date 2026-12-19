@@ -11,6 +11,8 @@ export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 8787;
 export const DEFAULT_MODEL = 'mistral-large-4';
 
+// Offline fallback only. The HTTP bridge and installer replace this list with
+// the model options advertised by Vibe over ACP whenever discovery succeeds.
 export const MODELS = [
   {
     id: 'mistral-large-4',
@@ -99,7 +101,8 @@ export const MODELS = [
   },
 ];
 
-// Thinking levels each ACP model accepts in Mistral Vibe's catalog.
+// Fallback thinking levels for the built-in offline catalog. Discovered ACP
+// models carry their own levels through pibop-catalog.mjs.
 export const MODEL_THINKING = {
   'deepseek-v4.1-flash': ['none', 'low', 'high', 'xhigh', 'max'],
   'mistral-large-4': ['low', 'medium', 'high'],
@@ -108,14 +111,18 @@ export const MODEL_THINKING = {
   'zai-glm-5-3-flash': ['low', 'high', 'max'],
 };
 
-export function normalizeThinking(model, raw) {
+export function normalizeThinking(model, raw, discoveredLevels = null) {
   if (raw === undefined || raw === null || raw === '') return null;
   const value = String(raw).toLowerCase();
-  const allowed = MODEL_THINKING[model] || ['low', 'high', 'max'];
+  const allowed = Array.isArray(discoveredLevels) && discoveredLevels.length
+    ? discoveredLevels
+    : MODEL_THINKING[model] || ['low', 'high', 'max'];
   if (allowed.includes(value)) return value;
-  const lowestEnabled = allowed.find((level) => level !== 'none') || allowed[0];
+  const lowestEnabled = allowed.find((level) => level !== 'none' && level !== 'off') || allowed[0];
   if (value === 'off' || value === 'none') {
-    return allowed.includes('none') ? 'none' : lowestEnabled;
+    if (allowed.includes('none')) return 'none';
+    if (allowed.includes('off')) return 'off';
+    return lowestEnabled;
   }
   if (value === 'minimal' || value === 'low') {
     return lowestEnabled;
@@ -260,16 +267,16 @@ export function buildMcpServerEntry({ nodePath, mcpBridgePath, vibeAcpPath, cwd,
   };
 }
 
-export function buildModelProviderEntry({ host = DEFAULT_HOST, port = DEFAULT_PORT } = {}) {
+export function buildModelProviderEntry({ host = DEFAULT_HOST, port = DEFAULT_PORT, models = MODELS } = {}) {
   return {
     name: 'Mistral Vibe (ACP)',
     baseUrl: `http://${host}:${port}/v1`,
     api: 'openai-completions',
     apiKey: 'local-vibe-bridge',
-    models: MODELS,
+    models,
   };
 }
 
-export function buildEnabledModels() {
-  return MODELS.map((m) => `vibe/${m.id}`);
+export function buildEnabledModels(models = MODELS) {
+  return models.map((m) => `vibe/${m.id}`);
 }

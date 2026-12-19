@@ -11,7 +11,6 @@ import {
   DEFAULT_HOST,
   DEFAULT_MODEL,
   DEFAULT_PORT,
-  MODELS,
   VERSION,
   defaultUsageLog,
   normalizeThinking,
@@ -19,6 +18,12 @@ import {
   resolveAcpExe,
   spawnAcp,
 } from './pibop-shared.mjs';
+import {
+  fallbackModelCatalog,
+  getModelThinkingLevels,
+  loadModelCatalog,
+  parseModelCatalog,
+} from './pibop-catalog.mjs';
 
 const HOST = process.env.VIBE_MODEL_HOST || DEFAULT_HOST;
 const PORT = Number(process.env.VIBE_MODEL_PORT || DEFAULT_PORT);
@@ -28,6 +33,11 @@ const USAGE_LOG = defaultUsageLog();
 const CLIENT_INFO = { name: 'pibop-model-bridge', version: VERSION };
 const SESSION_TTL_MS = 30 * 60 * 1000;
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
+const CATALOG_TTL_MS = 5 * 60 * 1000;
+
+let modelCatalog = fallbackModelCatalog();
+let catalogFetchedAt = 0;
+let catalogPromise = null;
 
 const log = (...a) => process.stderr.write('[pibop] ' + a.join(' ') + '\n');
 
@@ -355,19 +365,49 @@ function serializeMessages(messages, toolPrefix = '') {
   return out.join('\n\n');
 }
 
-function pickModel(requested) {
-  if (!requested || !String(requested).trim()) return DEFAULT_MODEL;
+function updateModelCatalog(configOptions) {
+  const discovered = parseModelCatalog(configOptions);
+  if (discovered.source === 'acp') {
+    modelCatalog = discovered;
+    catalogFetchedAt = Date.now();
+  }
+  return modelCatalog;
+}
+
+async function getModelCatalog() {
+  if (catalogPromise) return catalogPromise;
+  if (catalogFetchedAt && Date.now() - catalogFetchedAt < CATALOG_TTL_MS) return modelCatalog;
+
+  catalogPromise = (async () => {
+    const discovered = await loadModelCatalog({ acpExe: ACP_EXE, cwd: DEFAULT_CWD });
+    if (discovered.error) log('catalog discovery failed:', discovered.error);
+    // Never replace a working dynamic catalog with the static fallback just
+    // because a later refresh failed.
+    if (discovered.source === 'acp' || modelCatalog.source !== 'acp') {
+      modelCatalog = discovered;
+    }
+    catalogFetchedAt = Date.now();
+    return modelCatalog;
+  })().finally(() => {
+    catalogPromise = null;
+  });
+  return catalogPromise;
+}
+
+function pickModel(requested, catalog = modelCatalog) {
+  if (!requested || !String(requested).trim()) return catalog.defaultModel || DEFAULT_MODEL;
   return String(requested).trim().replace(/^vibe\//, '');
 }
 
 // ---------------------------------------------------------------- completion
 
 async function runCompletion(body, onDelta, onReasoningDelta) {
+  const catalog = await getModelCatalog();
   await acpInit();
   const now = Date.now();
   await sweepExpiredSessions(now);
 
-  const model = pickModel(body.model);
+  const model = pickModel(body.model, catalog);
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const key = conversationKey(messages);
 
@@ -400,6 +440,7 @@ async function runCompletion(body, onDelta, onReasoningDelta) {
   if (!session) {
     const cwd = typeof body.vibe_cwd === 'string' && body.vibe_cwd ? body.vibe_cwd : DEFAULT_CWD;
     const nw = await acpRequest('session/new', { cwd, mcpServers: [] }, 60000);
+    updateModelCatalog(nw.configOptions);
     const sid = nw.sessionId;
     session = {
       sid,
@@ -428,7 +469,11 @@ async function runCompletion(body, onDelta, onReasoningDelta) {
   // Re-apply on every turn: a reused session may be switching model/thinking.
   await acpRequest('session/set_config_option', { sessionId: session.sid, configId: 'model', value: model }, 30000);
   await acpRequest('session/set_config_option', { sessionId: session.sid, configId: 'mode', value: 'ask' }, 30000);
-  const thinking = normalizeThinking(model, body.reasoning_effort ?? body.thinking);
+  const thinking = normalizeThinking(
+    model,
+    body.reasoning_effort ?? body.thinking,
+    getModelThinkingLevels(model, modelCatalog.models),
+  );
   if (thinking) {
     await acpRequest(
       'session/set_config_option',
@@ -544,8 +589,9 @@ async function handleChat(req, res) {
     });
   }
 
+  const catalog = await getModelCatalog();
   const id = 'chatcmpl-' + crypto.randomUUID().slice(0, 12);
-  const model = pickModel(body.model);
+  const model = pickModel(body.model, catalog);
   const streaming = body.stream === true;
   log(
     `request model=${model} messages=${body.messages?.length || 0} tools=${body.tools?.length || 0} stream=${streaming}`,
@@ -644,20 +690,25 @@ const server = http.createServer((req, res) => {
       acpExe: ACP_EXE,
       acpRunning: Boolean(acp),
       activeSessions: sessions.size,
-      models: MODELS.map((m) => m.id),
+      models: modelCatalog.models.map((m) => m.id),
+      defaultModel: modelCatalog.defaultModel,
+      catalogSource: modelCatalog.source,
     });
   }
   if (url.pathname === '/v1/models' || url.pathname === '/models') {
-    return json(res, 200, {
+    void getModelCatalog().then((catalog) => json(res, 200, {
       object: 'list',
-      data: MODELS.map((m) => ({
+      data: catalog.models.map((m) => ({
         id: m.id,
         object: 'model',
         created: 0,
         owned_by: 'mistral-vibe-acp',
         name: m.name,
       })),
-    });
+    })).catch((error) => json(res, 500, {
+      error: { message: error.message, type: 'catalog_error' },
+    }));
+    return;
   }
   if ((url.pathname === '/v1/chat/completions' || url.pathname === '/chat/completions') && req.method === 'POST') {
     return void handleChat(req, res);

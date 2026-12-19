@@ -201,7 +201,7 @@ const tools = [
         cwd: { type: 'string', description: 'Working directory for the session (default: bridge cwd).' },
         model: {
           type: 'string',
-          description: 'e.g. mistral-large-4, deepseek-v4.1-flash, mistral-medium-3.5, zai-glm-5-3, zai-glm-5-3-flash.',
+          description: 'Model alias exactly as advertised by the Vibe ACP model catalog.',
         },
         thinking: { type: 'string', description: 'none | low | medium | high | xhigh | max (model dependent).' },
         mode: { type: 'string', description: 'ask | accept-edits | smart-approve | auto-approve.' },

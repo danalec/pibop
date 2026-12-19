@@ -20,6 +20,12 @@ import {
   stopServer,
   uninstallPiBop,
 } from '../src/pibop-installer.mjs';
+import {
+  fetchModelCatalog,
+  getModelThinkingLevels,
+  loadModelCatalog,
+  parseModelCatalog,
+} from '../src/pibop-catalog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,7 +58,7 @@ async function stopChildAndClean(child, dir) {
   }
 }
 
-function createMockAcp(dir) {
+function createMockAcp(dir, modelOption = { id: 'model', currentValue: 'mistral-large-4' }) {
   const scriptPath = path.join(dir, 'mock-vibe-acp.mjs');
   const isWin = process.platform === 'win32';
   const binPath = path.join(dir, isWin ? 'mock-vibe-acp.cmd' : 'mock-vibe-acp');
@@ -62,6 +68,7 @@ import readline from 'node:readline';
 
 let seq = 0;
 let initialized = false;
+const modelOption = ${JSON.stringify(modelOption)};
 const rl = readline.createInterface({ input: process.stdin });
 
 function send(obj) {
@@ -82,7 +89,7 @@ rl.on('line', (line) => {
   }
   if (msg.method === 'session/new') {
     const sid = 'sess_' + (++seq);
-    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid, configOptions: [{ id: 'model', currentValue: 'mistral-large-4' }] } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid, configOptions: [modelOption] } });
     return;
   }
   if (msg.method === 'session/set_config_option') {
@@ -173,6 +180,43 @@ rl.on('line', (line) => {
   return binPath;
 }
 
+function makeDynamicModelOption() {
+  return {
+    id: 'model',
+    name: 'Model',
+    type: 'select',
+    currentValue: 'mistral-5-0-flash',
+    options: [
+      {
+        value: 'mistral-large-4-0',
+        name: 'Mistral Large 4',
+        _meta: { thinking_levels: ['low', 'medium', 'high'] },
+      },
+      {
+        group: 'preview',
+        name: 'Preview',
+        options: [
+          {
+            value: 'mistral-5-0-flash',
+            name: 'Mistral 5 Flash (Preview)',
+            _meta: { thinking_levels: ['low', 'high', 'max'] },
+          },
+          {
+            value: 'mistral-5-0-nano',
+            name: 'Mistral 5 Nano (Preview)',
+            _meta: { thinking_levels: ['low', 'high', 'max'] },
+          },
+        ],
+      },
+      {
+        value: 'deepseek-v4-1-flash-1017',
+        name: 'DeepSeek V4.1 Flash',
+        _meta: { thinking_levels: ['off', 'low', 'high', 'max'] },
+      },
+    ],
+  };
+}
+
 function httpRequest({ port, method = 'GET', urlPath, body }) {
   return new Promise((resolve, reject) => {
     const payload = body !== undefined ? JSON.stringify(body) : null;
@@ -229,6 +273,44 @@ test('pibop-shared: normalizeThinking, resolveAcpExe, and recordUsage', () => {
     assert.equal(row.sessionId, 's1');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('pibop-catalog: discovers all ACP options, groups, thinking levels, and fallback', async () => {
+  const parsed = parseModelCatalog([makeDynamicModelOption()]);
+  assert.equal(parsed.source, 'acp');
+  assert.equal(parsed.defaultModel, 'mistral-5-0-flash');
+  assert.deepEqual(parsed.models.map((model) => model.id), [
+    'mistral-large-4-0',
+    'mistral-5-0-flash',
+    'mistral-5-0-nano',
+    'deepseek-v4-1-flash-1017',
+  ]);
+
+  const flash = parsed.models.find((model) => model.id === 'mistral-5-0-flash');
+  assert.equal(flash.thinkingLevelMap.off, 'low');
+  assert.equal(flash.thinkingLevelMap.xhigh, 'max');
+  assert.equal(normalizeThinking(flash.id, 'minimal', getModelThinkingLevels(flash.id, parsed.models)), 'low');
+
+  const deepseek = parsed.models.find((model) => model.id === 'deepseek-v4-1-flash-1017');
+  assert.equal(deepseek.thinkingLevelMap.off, 'off');
+  assert.equal(deepseek.thinkingLevelMap.minimal, 'low');
+  assert.equal(normalizeThinking(deepseek.id, 'off', getModelThinkingLevels(deepseek.id, parsed.models)), 'off');
+  assert.equal(parseModelCatalog([]).source, 'fallback');
+
+  const tmp = makeTempDir();
+  try {
+    const mockAcp = createMockAcp(tmp, makeDynamicModelOption());
+    const fetched = await fetchModelCatalog({ acpExe: mockAcp, cwd: tmp, timeoutMs: 5000 });
+    assert.equal(fetched.source, 'acp');
+    assert.deepEqual(fetched.models.map((model) => model.id), parsed.models.map((model) => model.id));
+
+    const fallback = await loadModelCatalog({ acpExe: '' });
+    assert.equal(fallback.source, 'fallback');
+    assert.ok(fallback.error);
+    assert.deepEqual(fallback.models.map((model) => model.id), MODELS.map((model) => model.id));
+  } finally {
+    await stopChildAndClean(null, tmp);
   }
 });
 
@@ -314,7 +396,7 @@ test('pibop-mcp-bridge: stdio MCP lifecycle, thought separation, usage log, and 
 
 test('pibop-openai-bridge: health, models, streaming, tool forwarding, and history rewind', async () => {
   const tmp = makeTempDir();
-  const mockAcp = createMockAcp(tmp);
+  const mockAcp = createMockAcp(tmp, makeDynamicModelOption());
   const usageLog = path.join(tmp, 'openai-usage.jsonl');
   const port = 18787 + Math.floor(Math.random() * 1000);
 
@@ -350,7 +432,16 @@ test('pibop-openai-bridge: health, models, streaming, tool forwarding, and histo
     assert.equal(cors.status, 204);
 
     const models = await httpRequest({ port, urlPath: '/v1/models' });
-    assert.equal(JSON.parse(models.text).data.length, MODELS.length);
+    assert.equal(models.status, 200);
+    assert.deepEqual(JSON.parse(models.text).data.map((model) => model.id), [
+      'mistral-large-4-0',
+      'mistral-5-0-flash',
+      'mistral-5-0-nano',
+      'deepseek-v4-1-flash-1017',
+    ]);
+    const dynamicHealth = JSON.parse((await httpRequest({ port, urlPath: '/health' })).text);
+    assert.equal(dynamicHealth.catalogSource, 'acp');
+    assert.equal(dynamicHealth.defaultModel, 'mistral-5-0-flash');
 
     // 1. Non-streaming tool call forwarding
     const toolTurn = await httpRequest({
@@ -524,6 +615,59 @@ test('pibop-installer: install, preserve existing pi configs, doctor, idempotenc
     assert.equal(settingsAfter.defaultProvider, 'custom');
   } finally {
     await stopServer({ piAgentDir: piDir });
+    await stopChildAndClean(null, tmp);
+  }
+});
+
+test('pibop-installer: writes the discovered catalog and removes only stale vibe entries', async () => {
+  const tmp = makeTempDir();
+  const piDir = path.join(tmp, '.pi', 'agent');
+  const mockAcp = createMockAcp(tmp, makeDynamicModelOption());
+  const port = 19887 + Math.floor(Math.random() * 1000);
+  fs.mkdirSync(piDir, { recursive: true });
+  fs.writeFileSync(path.join(piDir, 'models.json'), JSON.stringify({
+    providers: { custom: { baseUrl: 'http://example.invalid' } },
+  }, null, 2) + '\n');
+  fs.writeFileSync(path.join(piDir, 'settings.json'), JSON.stringify({
+    defaultProvider: 'vibe',
+    defaultModel: 'mistral-large-4',
+    extensions: ['/some/other/ext.ts'],
+    enabledModels: ['vibe/retired-model', 'custom/custom-1'],
+  }, null, 2) + '\n');
+
+  const options = {
+    repoRoot: REPO_ROOT,
+    piAgentDir: piDir,
+    vibeAcpPath: mockAcp,
+    port,
+    installService: false,
+    startServer: false,
+  };
+  try {
+    const result = await installPiBop(options);
+    assert.equal(result.catalog.source, 'acp');
+    assert.equal(result.catalog.defaultModel, 'mistral-5-0-flash');
+
+    const models = JSON.parse(fs.readFileSync(path.join(piDir, 'models.json'), 'utf8'));
+    assert.ok(models.providers.custom);
+    assert.deepEqual(models.providers.vibe.models.map((model) => model.id), [
+      'mistral-large-4-0',
+      'mistral-5-0-flash',
+      'mistral-5-0-nano',
+      'deepseek-v4-1-flash-1017',
+    ]);
+
+    const settings = JSON.parse(fs.readFileSync(path.join(piDir, 'settings.json'), 'utf8'));
+    assert.equal(settings.defaultModel, 'mistral-5-0-flash');
+    assert.deepEqual(settings.extensions, ['/some/other/ext.ts', path.join(REPO_ROOT, 'src', 'remember-model.ts')]);
+    assert.ok(settings.enabledModels.includes('custom/custom-1'));
+    assert.ok(!settings.enabledModels.includes('vibe/retired-model'));
+    assert.ok(settings.enabledModels.includes('vibe/mistral-5-0-nano'));
+
+    const second = await installPiBop(options);
+    assert.equal(second.files.models.changed, false);
+    assert.equal(second.files.settings.changed, false);
+  } finally {
     await stopChildAndClean(null, tmp);
   }
 });

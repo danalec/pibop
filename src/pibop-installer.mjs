@@ -19,6 +19,7 @@ import {
   resolveAcpExe,
   resolvePiAgentDir,
 } from './pibop-shared.mjs';
+import { loadModelCatalog } from './pibop-catalog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -433,6 +434,9 @@ export async function installPiBop(opts = {}) {
   const setDefault = Boolean(opts.setDefault);
   const installService = opts.installService !== false;
   const autoStart = opts.startServer !== false;
+  const catalog = await loadModelCatalog({ acpExe: vibeAcpPath, cwd });
+  const models = catalog.models;
+  const defaultModel = catalog.defaultModel || DEFAULT_MODEL;
 
   const mcpBridgePath = path.join(repoRoot, 'src', 'pibop-mcp-bridge.mjs');
   const extensionPath = path.join(repoRoot, 'src', 'remember-model.ts');
@@ -463,7 +467,7 @@ export async function installPiBop(opts = {}) {
   if (!modelsState.data.providers || typeof modelsState.data.providers !== 'object') {
     modelsState.data.providers = {};
   }
-  modelsState.data.providers.vibe = buildModelProviderEntry({ host, port });
+  modelsState.data.providers.vibe = buildModelProviderEntry({ host, port, models });
   const modelsWrite = writeJsonWithBackup(modelsPath, modelsState.data);
 
   // 3. ~/.pi/agent/settings.json
@@ -477,15 +481,21 @@ export async function installPiBop(opts = {}) {
   settings.extensions = filteredExts;
 
   const existingModels = Array.isArray(settings.enabledModels) ? settings.enabledModels : [];
-  const mergedModels = [...existingModels];
-  for (const modelId of buildEnabledModels()) {
+  // A successful ACP discovery is authoritative for PiBop's own provider.
+  // Keep every unrelated provider and all non-vibe entries unchanged.
+  const mergedModels = catalog.source === 'acp'
+    ? existingModels.filter((model) => typeof model !== 'string' || !model.startsWith('vibe/'))
+    : [...existingModels];
+  for (const modelId of buildEnabledModels(models)) {
     if (!mergedModels.includes(modelId)) mergedModels.push(modelId);
   }
   settings.enabledModels = mergedModels;
 
-  if (setDefault || (!settings.defaultProvider && !settings.defaultModel)) {
+  const vibeDefaultIsStale = settings.defaultProvider === 'vibe' &&
+    !models.some((model) => model.id === settings.defaultModel);
+  if (setDefault || (!settings.defaultProvider && !settings.defaultModel) || vibeDefaultIsStale) {
     settings.defaultProvider = 'vibe';
-    settings.defaultModel = DEFAULT_MODEL;
+    settings.defaultModel = defaultModel;
   }
   const settingsWrite = writeJsonWithBackup(settingsPath, settings);
 
@@ -530,6 +540,12 @@ export async function installPiBop(opts = {}) {
     piAgentDir,
     nodePath,
     vibeAcpPath,
+    catalog: {
+      source: catalog.source,
+      defaultModel,
+      count: models.length,
+      error: catalog.error || null,
+    },
     vibeAcpFound: fs.existsSync(vibeAcpPath),
     host,
     port,

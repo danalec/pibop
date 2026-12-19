@@ -60,9 +60,10 @@ pibop install
 ### What the installer does
 
 - Safely backs up and merges `~/.pi/agent/mcp.json`, `~/.pi/agent/models.json`, and `~/.pi/agent/settings.json` (preserving all existing servers, providers, and models).
+- Discovers all models advertised by Vibe over ACP and writes the same catalog to `~/.pi/agent/models.json` and `settings.json` (with the built-in list as an offline fallback).
 - Registers login autostart (`systemd --user` on Linux, `launchd` on macOS, hidden Startup launcher on Windows; pass `--no-service` to skip).
 - Starts the local model bridge and verifies `http://127.0.0.1:8787/health`.
-- Pass `--default` to make `vibe/mistral-large-4` your default `pi` model immediately.
+- Pass `--default` to make the current model from the discovered Vibe catalog your default `pi` model immediately.
 
 To remove everything cleanly later:
 
@@ -77,12 +78,12 @@ pibop uninstall
 ### Use Vibe directly as a `pi` model
 
 ```bash
-pi --model vibe/mistral-large-4
-pi --model vibe/deepseek-v4.1-flash --thinking low
 pi --list-models vibe
+pi --model vibe/<model-id>
+pi --model vibe/<model-id> --thinking low
 ```
 
-Included models: `mistral-large-4`, `deepseek-v4.1-flash`, `mistral-medium-3.5`, `zai-glm-5-3`, `zai-glm-5-3-flash`.
+The model IDs come from Vibe's current ACP catalog. The same catalog is available at `GET http://127.0.0.1:8787/v1/models`; the bridge caches it for five minutes, refreshes it on demand after that, and updates it after new ACP sessions. Run `pibop install` again to refresh the static snapshot in Pi's `models.json` and `settings.json`. If ACP is unavailable, PiBop keeps its built-in fallback catalog.
 
 ### Delegate tasks to Vibe via MCP
 
@@ -129,6 +130,7 @@ pibop/
 │   └── pibop-model-server.sh   # Linux/macOS foreground launcher
 ├── src/
 │   ├── pibop-shared.mjs        # Shared config, vibe-acp discovery, usage logging
+│   ├── pibop-catalog.mjs       # Dynamic ACP model catalog + offline fallback
 │   ├── pibop-mcp-bridge.mjs    # MCP stdio server → ACP client
 │   ├── pibop-openai-bridge.mjs # OpenAI-compatible HTTP server → ACP client
 │   ├── pibop-installer.mjs     # Cross-platform pi config & service installer
