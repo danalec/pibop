@@ -1,0 +1,23 @@
+# PiBop MCP over streamable HTTP — LAN-wide Mistral Vibe bridge for pi harnesses.
+#
+#   MISTRAL_API_KEY=... docker compose up -d --build
+#
+# Clients register:  { "type": "http", "url": "http://<host>:8788/mcp" }
+services:
+  pibop:
+    build: .
+    image: pibop:latest
+    container_name: pibop
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    environment:
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:?set MISTRAL_API_KEY}
+      # Optional shared secret; when set clients must send Authorization: Bearer <token>
+      PIBOP_MCP_TOKEN: ${PIBOP_MCP_TOKEN:-}
+      VIBE_BRIDGE_CWD: /mnt/user
+    volumes:
+      # Vibe state (config, sessions, usage log) persists across recreates
+      - /mnt/user/appdata/pibop/vibe:/root/.vibe
+      # Unraid shares at the same paths inside and outside, so cwds passed by clients match
+      - /mnt/user:/mnt/user

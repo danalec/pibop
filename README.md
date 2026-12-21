@@ -97,7 +97,47 @@ pibop start | stop | restart | status
 pibop doctor
 pibop serve   # run HTTP model bridge in foreground
 pibop mcp     # run MCP stdio bridge directly
+pibop mcp --http --host 0.0.0.0 --port 8788   # streamable HTTP MCP for the LAN
 ```
+
+### MCP over streamable HTTP / Docker
+
+The MCP bridge also serves the same `pibop_*` tools over MCP **streamable HTTP**
+(stateless: JSON responses, no `Mcp-Session-Id`, `GET` returns 405), so a single
+instance can serve every harness on the network:
+
+```bash
+pibop mcp --http --host 0.0.0.0 --port 8788
+# or: PIBOP_MCP_HTTP=1 node src/pibop-mcp-bridge.mjs
+```
+
+Clients register it as:
+
+```json
+{
+  "mcpServers": {
+    "pibop": {
+      "type": "http",
+      "url": "http://<host>:8788/mcp",
+      "timeout": 600
+    }
+  }
+}
+```
+
+`GET /health` reports status. Set `PIBOP_MCP_TOKEN` to require
+`Authorization: Bearer <token>` (in pi: `"headers": { "Authorization": "Bearer <token>" }`).
+
+For Docker / Unraid, see `Dockerfile`, `docker-compose.yml` and
+`docker/pibop-unraid.xml`:
+
+```bash
+MISTRAL_API_KEY=... docker compose up -d --build
+```
+
+The container mounts `/mnt/user:/mnt/user` (same path inside and outside), so
+session `cwd` values passed to `pibop_new`/`pibop_prompt` must be container paths
+(e.g. `/mnt/user/appdata/...`), not Windows paths.
 
 ---
 
@@ -111,6 +151,11 @@ pibop mcp     # run MCP stdio bridge directly
 | `VIBE_BRIDGE_CWD` | current working directory | Default workspace directory for new ACP sessions |
 | `VIBE_BRIDGE_USAGE_LOG` | `~/.vibe/bridge-usage.jsonl` | JSONL file for per-turn token accounting |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Override `pi` config directory |
+| `PIBOP_MCP_HTTP` | unset | `1` serves the MCP bridge over streamable HTTP instead of stdio |
+| `PIBOP_MCP_HOST` | `127.0.0.1` | Bind address for the MCP HTTP server |
+| `PIBOP_MCP_PORT` | `8788` | Port for the MCP HTTP server |
+| `PIBOP_MCP_PATH` | `/mcp` | Endpoint path for the MCP HTTP server |
+| `PIBOP_MCP_TOKEN` | unset | Optional bearer token required on the MCP HTTP endpoint |
 
 ---
 

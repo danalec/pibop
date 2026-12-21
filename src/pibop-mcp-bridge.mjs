@@ -1,7 +1,11 @@
-// MCP stdio server that drives Mistral Vibe through its ACP stdio endpoint.
+// MCP server (stdio or streamable HTTP) that drives Mistral Vibe through its ACP stdio endpoint.
 // Zero external dependencies: both sides speak newline-delimited JSON-RPC 2.0.
-// pi spawns this file from ~/.pi/agent/mcp.json; vibe-acp is spawned lazily on first call.
+// pi spawns this file from ~/.pi/agent/mcp.json (stdio), or connects over HTTP when run
+// with `--http` / PIBOP_MCP_HTTP=1 (e.g. as a Docker service on the LAN).
+// vibe-acp is spawned lazily on first call.
 
+import http from 'node:http';
+import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import {
   VERSION,
@@ -422,67 +426,205 @@ async function callTool(name, args) {
   }
 }
 
-// ---------------------------------------------------------------- MCP stdio
+// ---------------------------------------------------------------- JSON-RPC dispatch
 
-let mcpBuf = '';
-const stdinDecoder = new StringDecoder('utf8');
-
-function reply(id, result) {
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
-}
-function fail(id, code, message) {
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }) + '\n');
-}
-
+// Returns the JSON-RPC response object, or null for notifications (no id).
 async function handleMcpMessage(msg) {
-  if (msg.id === undefined) return; // notifications (e.g. notifications/initialized)
+  if (msg.id === undefined) return null; // notifications (e.g. notifications/initialized)
   try {
     if (msg.method === 'initialize') {
-      reply(msg.id, {
-        protocolVersion: msg.params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'PiBop', version: VERSION },
-        instructions:
-          'PiBop drives Mistral Vibe over ACP. See you, space piboy. Use pibop_new to open a session, pibop_prompt to spend Vibe-plan tokens, pibop_list/pibop_load/pibop_fork to reuse or branch sessions, and pibop_usage for plan balance.',
-      });
-    } else if (msg.method === 'ping') {
-      reply(msg.id, {});
-    } else if (msg.method === 'tools/list') {
-      reply(msg.id, { tools });
-    } else if (msg.method === 'tools/call') {
+      return {
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: msg.params?.protocolVersion || '2024-11-05',
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'PiBop', version: VERSION },
+          instructions:
+            'PiBop drives Mistral Vibe over ACP. See you, space piboy. Use pibop_new to open a session, pibop_prompt to spend Vibe-plan tokens, pibop_list/pibop_load/pibop_fork to reuse or branch sessions, and pibop_usage for plan balance.',
+        },
+      };
+    }
+    if (msg.method === 'ping') {
+      return { jsonrpc: '2.0', id: msg.id, result: {} };
+    }
+    if (msg.method === 'tools/list') {
+      return { jsonrpc: '2.0', id: msg.id, result: { tools } };
+    }
+    if (msg.method === 'tools/call') {
       const name = msg.params?.name;
       try {
         const text = await callTool(name, msg.params?.arguments);
-        reply(msg.id, { content: [{ type: 'text', text }] });
+        return { jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text }] } };
       } catch (e) {
-        reply(msg.id, { content: [{ type: 'text', text: 'pibop tool error: ' + e.message }], isError: true });
+        return {
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { content: [{ type: 'text', text: 'pibop tool error: ' + e.message }], isError: true },
+        };
       }
-    } else {
-      fail(msg.id, -32601, 'method not found: ' + msg.method);
     }
+    return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not found: ' + msg.method } };
   } catch (e) {
-    fail(msg.id, -32603, e.message);
+    return { jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: e.message } };
   }
 }
 
-process.stdin.on('data', (d) => {
-  mcpBuf += stdinDecoder.write(d);
-  let i;
-  while ((i = mcpBuf.indexOf('\n')) >= 0) {
-    const line = mcpBuf.slice(0, i).trim();
-    mcpBuf = mcpBuf.slice(i + 1);
-    if (!line) continue;
-    let msg;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      continue;
+// ---------------------------------------------------------------- MCP streamable HTTP
+
+const HTTP_MODE = process.env.PIBOP_MCP_HTTP === '1' || process.argv.includes('--http');
+const HTTP_HOST = process.env.PIBOP_MCP_HOST || '127.0.0.1';
+const HTTP_PORT = Number(process.env.PIBOP_MCP_PORT || 8788);
+const HTTP_PATH = process.env.PIBOP_MCP_PATH || '/mcp';
+const HTTP_TOKEN = process.env.PIBOP_MCP_TOKEN || '';
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+function tokenMatches(header) {
+  const expected = Buffer.from(`Bearer ${HTTP_TOKEN}`, 'utf8');
+  const actual = Buffer.from(String(header || ''), 'utf8');
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function startHttpServer() {
+  const send = (res, status, body, headers = {}) => {
+    const payload = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
+    res.writeHead(status, {
+      ...(payload !== null
+        ? { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(payload) }
+        : {}),
+      ...headers,
+    });
+    res.end(payload ?? undefined);
+  };
+
+  async function handle(req, res) {
+    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+
+    if (req.method === 'GET' && url.pathname === '/health') {
+      return send(res, 200, {
+        ok: true,
+        name: 'PiBop',
+        version: VERSION,
+        transport: 'http',
+        acpExe: ACP_EXE,
+        cwd: DEFAULT_CWD,
+        path: HTTP_PATH,
+      });
     }
-    void handleMcpMessage(msg);
+    if (req.method === 'OPTIONS') {
+      return send(res, 204, undefined, { allow: 'GET, POST, DELETE, OPTIONS' });
+    }
+    if (url.pathname !== HTTP_PATH) return send(res, 404, { error: 'not found' });
+
+    if (HTTP_TOKEN && !tokenMatches(req.headers.authorization)) {
+      return send(res, 401, { error: 'unauthorized' }, { 'www-authenticate': 'Bearer realm="pibop"' });
+    }
+
+    if (req.method === 'GET') {
+      // Stateless server: no server-initiated event stream (405 is what the MCP client expects).
+      return send(res, 405, { error: 'method not allowed: no GET event stream' }, { allow: 'POST, DELETE' });
+    }
+    if (req.method === 'DELETE') {
+      // Stateless: no per-session state to terminate.
+      return send(res, 200, { ok: true });
+    }
+    if (req.method !== 'POST') {
+      return send(res, 405, { error: 'method not allowed' }, { allow: 'POST, DELETE' });
+    }
+
+    const chunks = [];
+    let size = 0;
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > MAX_BODY_BYTES) {
+          return send(res, 413, { error: 'payload too large' });
+        }
+        chunks.push(chunk);
+      }
+    } catch {
+      return send(res, 400, { error: 'failed to read request body' });
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null');
+    } catch {
+      return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } });
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid request' } });
+    }
+
+    const isBatch = Array.isArray(parsed);
+    const messages = isBatch ? parsed : [parsed];
+    const responses = [];
+    for (const msg of messages) {
+      if (!msg || typeof msg !== 'object') continue;
+      const response = await handleMcpMessage(msg);
+      if (response) responses.push(response);
+    }
+    if (responses.length === 0) return send(res, 202);
+    return send(res, 200, isBatch ? responses : responses[0]);
   }
-});
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      log('http handler error:', err?.message || String(err));
+      try {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        }
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'internal error' } }));
+      } catch {}
+    });
+  });
+
+  server.listen(HTTP_PORT, HTTP_HOST, () => {
+    log(
+      `http ready on http://${HTTP_HOST}:${HTTP_PORT}${HTTP_PATH}` +
+        ` | acp = ${ACP_EXE} | cwd = ${DEFAULT_CWD} | auth = ${HTTP_TOKEN ? 'bearer' : 'none'}`,
+    );
+  });
+  server.on('error', (err) => {
+    log('http server error:', err.message);
+    process.exit(1);
+  });
+  return server;
+}
+
+// ---------------------------------------------------------------- MCP stdio
+
+function startStdioServer() {
+  let mcpBuf = '';
+  const stdinDecoder = new StringDecoder('utf8');
+
+  process.stdin.on('data', (d) => {
+    mcpBuf += stdinDecoder.write(d);
+    let i;
+    while ((i = mcpBuf.indexOf('\n')) >= 0) {
+      const line = mcpBuf.slice(0, i).trim();
+      mcpBuf = mcpBuf.slice(i + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      void handleMcpMessage(msg).then((response) => {
+        if (response) process.stdout.write(JSON.stringify(response) + '\n');
+      });
+    }
+  });
+}
+
+let httpServer = null;
 
 function shutdown() {
+  try {
+    httpServer?.close();
+  } catch {}
   try {
     acp?.kill();
   } catch {}
@@ -490,4 +632,10 @@ function shutdown() {
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
-log('ready; acp =', ACP_EXE, '| cwd =', DEFAULT_CWD, '| usage log =', USAGE_LOG);
+
+if (HTTP_MODE) {
+  httpServer = startHttpServer();
+} else {
+  startStdioServer();
+  log('ready; acp =', ACP_EXE, '| cwd =', DEFAULT_CWD, '| usage log =', USAGE_LOG);
+}

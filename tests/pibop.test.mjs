@@ -173,7 +173,7 @@ rl.on('line', (line) => {
   return binPath;
 }
 
-function httpRequest({ port, method = 'GET', urlPath, body }) {
+function httpRequest({ port, method = 'GET', urlPath, body, headers = {} }) {
   return new Promise((resolve, reject) => {
     const payload = body !== undefined ? JSON.stringify(body) : null;
     const req = http.request(
@@ -182,9 +182,12 @@ function httpRequest({ port, method = 'GET', urlPath, body }) {
         port,
         method,
         path: urlPath,
-        headers: payload
-          ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }
-          : {},
+        headers: {
+          ...headers,
+          ...(payload
+            ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) }
+            : {}),
+        },
       },
       (res) => {
         const chunks = [];
@@ -307,6 +310,108 @@ test('pibop-mcp-bridge: stdio MCP lifecycle, thought separation, usage log, and 
 
     const recovered = await rpc('tools/call', { name: 'pibop_new', arguments: {} });
     assert.match(recovered.result.content[0].text, /sessionId: sess_1/);
+  } finally {
+    await stopChildAndClean(child, tmp);
+  }
+});
+
+test('pibop-mcp-bridge: streamable HTTP transport (health, auth, tools, notifications, 405 GET)', async () => {
+  const tmp = makeTempDir();
+  const mockAcp = createMockAcp(tmp);
+  const usageLog = path.join(tmp, 'http-usage.jsonl');
+  const port = 20787 + Math.floor(Math.random() * 1000);
+  const token = 'pibop-test-token';
+
+  const child = spawn(
+    process.execPath,
+    [path.join(REPO_ROOT, 'src', 'pibop-mcp-bridge.mjs'), '--http'],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        VIBE_ACP_EXE: mockAcp,
+        VIBE_BRIDGE_CWD: tmp,
+        VIBE_BRIDGE_USAGE_LOG: usageLog,
+        PIBOP_MCP_HOST: '127.0.0.1',
+        PIBOP_MCP_PORT: String(port),
+        PIBOP_MCP_PATH: '/mcp',
+        PIBOP_MCP_TOKEN: token,
+      },
+    },
+  );
+
+  for (let i = 0; i < 40; i++) {
+    try {
+      const h = await httpRequest({ port, urlPath: '/health' });
+      if (h.status === 200) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  const auth = { authorization: `Bearer ${token}` };
+  const rpc = (id, method, params = {}, extraHeaders = {}) =>
+    httpRequest({
+      port,
+      method: 'POST',
+      urlPath: '/mcp',
+      headers: { ...auth, accept: 'application/json, text/event-stream', ...extraHeaders },
+      body: { jsonrpc: '2.0', id, method, params },
+    });
+
+  try {
+    const health = await httpRequest({ port, urlPath: '/health' });
+    assert.equal(health.status, 200);
+    const hJson = JSON.parse(health.text);
+    assert.equal(hJson.ok, true);
+    assert.equal(hJson.transport, 'http');
+
+    // Auth: missing/wrong bearer is rejected
+    const unauthorized = await httpRequest({
+      port,
+      method: 'POST',
+      urlPath: '/mcp',
+      body: { jsonrpc: '2.0', id: 1, method: 'ping' },
+    });
+    assert.equal(unauthorized.status, 401);
+
+    const init = await rpc(1, 'initialize', { protocolVersion: '2025-06-18' });
+    assert.equal(init.status, 200);
+    assert.match(init.headers['content-type'], /application\/json/);
+    const initJson = JSON.parse(init.text);
+    assert.equal(initJson.result.serverInfo.name, 'PiBop');
+    assert.equal(initJson.result.protocolVersion, '2025-06-18');
+    // Stateless: no session id issued
+    assert.equal(init.headers['mcp-session-id'], undefined);
+
+    const notified = await httpRequest({
+      port,
+      method: 'POST',
+      urlPath: '/mcp',
+      headers: auth,
+      body: { jsonrpc: '2.0', method: 'notifications/initialized' },
+    });
+    assert.equal(notified.status, 202);
+
+    const listed = await rpc(2, 'tools/list');
+    assert.equal(JSON.parse(listed.text).result.tools.length, 7);
+
+    const created = await rpc(3, 'tools/call', { name: 'pibop_new', arguments: {} });
+    const sid = JSON.parse(created.text).result.content[0].text.match(/sessionId:\s*(\S+)/)[1];
+
+    const prompted = await rpc(4, 'tools/call', {
+      name: 'pibop_prompt',
+      arguments: { sessionId: sid, prompt: 'hello http' },
+    });
+    assert.match(JSON.parse(prompted.text).result.content[0].text, /ECHO:sess_1:hello http/);
+
+    const logged = JSON.parse(fs.readFileSync(usageLog, 'utf8').trim());
+    assert.equal(logged.surface, 'pibop_mcp');
+
+    // GET event stream is refused with 405 (handled by MCP clients); DELETE accepted
+    const getStream = await httpRequest({ port, urlPath: '/mcp', headers: auth });
+    assert.equal(getStream.status, 405);
+    const del = await httpRequest({ port, method: 'DELETE', urlPath: '/mcp', headers: auth });
+    assert.equal(del.status, 200);
   } finally {
     await stopChildAndClean(child, tmp);
   }

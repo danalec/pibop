@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_HOST,
+  DEFAULT_MCP_PORT,
   DEFAULT_PORT,
   VERSION,
 } from '../src/pibop-shared.mjs';
@@ -78,7 +79,7 @@ ${c.bold('Commands:')}
   status       Show server health and status
   doctor       Verify Node, vibe-acp, pi configs, and local bridge health
   serve        Run the OpenAI-compatible model bridge in the foreground
-  mcp          Run the MCP stdio bridge (normally spawned by pi)
+  mcp          Run the MCP bridge in the foreground (stdio; add --http for streamable HTTP)
   help         Show this help message
 
 ${c.bold('Options (install / start / status / doctor):')}
@@ -90,6 +91,12 @@ ${c.bold('Options (install / start / status / doctor):')}
   --default           Set vibe/mistral-large-4 as pi's default model
   --no-service        Skip registering OS login autostart service
   --no-start          Configure pi without starting the background server
+
+${c.bold('Options for mcp:')}
+  --http              Serve MCP over streamable HTTP instead of stdio
+  --host <addr>       HTTP bind address (default: 127.0.0.1)
+  --port <n>          HTTP port (default: ${DEFAULT_MCP_PORT})
+  --path <path>       HTTP endpoint path (default: /mcp)
 `);
 }
 
@@ -242,6 +249,12 @@ async function main() {
     case 'mcp': {
       if (commonOpts.vibeAcpPath) process.env.VIBE_ACP_EXE = commonOpts.vibeAcpPath;
       if (commonOpts.cwd) process.env.VIBE_BRIDGE_CWD = commonOpts.cwd;
+      if (flags.http) {
+        process.env.PIBOP_MCP_HTTP = '1';
+        if (commonOpts.host) process.env.PIBOP_MCP_HOST = commonOpts.host;
+        if (commonOpts.port) process.env.PIBOP_MCP_PORT = String(commonOpts.port);
+        if (flagValue(flags, 'path')) process.env.PIBOP_MCP_PATH = flagValue(flags, 'path');
+      }
       await import(pathToFileURL(path.join(REPO_ROOT, 'src', 'pibop-mcp-bridge.mjs')).href);
       break;
     }

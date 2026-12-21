@@ -9,9 +9,44 @@ import { spawn } from 'node:child_process';
 export const VERSION = '1.0.0';
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 8787;
-export const DEFAULT_MODEL = 'mistral-large-4';
+export const DEFAULT_MCP_PORT = 8788;
+export const DEFAULT_MODEL = 'deepseek-v4.1-flash';
 
 export const MODELS = [
+  {
+    id: 'mistral-5-flash',
+    name: 'Mistral 5 Flash (Vibe)',
+    reasoning: true,
+    contextWindow: 1048576,
+    maxTokens: 64000,
+    input: ['text', 'image'],
+    thinkingLevelMap: {
+      off: 'low',
+      minimal: 'low',
+      low: 'low',
+      medium: 'high',
+      high: 'high',
+      xhigh: 'max',
+      max: 'max',
+    },
+  },
+  {
+    id: 'mistral-5',
+    name: 'Mistral 5 (Vibe)',
+    reasoning: true,
+    contextWindow: 1048576,
+    maxTokens: 64000,
+    input: ['text', 'image'],
+    thinkingLevelMap: {
+      off: 'low',
+      minimal: 'low',
+      low: 'low',
+      medium: 'high',
+      high: 'high',
+      xhigh: 'max',
+      max: 'max',
+    },
+  },
   {
     id: 'mistral-large-4',
     name: 'Mistral Large 4 (Vibe)',
@@ -101,6 +136,8 @@ export const MODELS = [
 
 // Thinking levels each ACP model accepts in Mistral Vibe's catalog.
 export const MODEL_THINKING = {
+  'mistral-5-flash': ['low', 'high', 'max'],
+  'mistral-5': ['low', 'high', 'max'],
   'deepseek-v4.1-flash': ['none', 'low', 'high', 'xhigh', 'max'],
   'mistral-large-4': ['low', 'medium', 'high'],
   'mistral-medium-3.5': ['none', 'high'],
@@ -257,6 +294,19 @@ export function buildMcpServerEntry({ nodePath, mcpBridgePath, vibeAcpPath, cwd,
     exposure: 'direct',
     description:
       'PiBop — Cowboy Bebop-style MCP to ACP bridge for Mistral Vibe. See you, space piboy. Delegate work with pibop_new/pibop_prompt/pibop_fork.',
+  };
+}
+
+export function buildMcpHttpServerEntry({ url, token, exposure = 'direct' } = {}) {
+  return {
+    type: 'http',
+    url,
+    ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    timeout: 600,
+    enabled: true,
+    exposure,
+    description:
+      'PiBop — Cowboy Bebop-style MCP to ACP bridge for Mistral Vibe (streamable HTTP). See you, space piboy. Delegate work with pibop_new/pibop_prompt/pibop_fork.',
   };
 }
 

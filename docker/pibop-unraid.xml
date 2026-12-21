@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>pibop</Name>
+  <Repository>pibop:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/danalec/pibop</Support>
+  <Project>https://github.com/danalec/pibop</Project>
+  <Overview>PiBop — MCP to ACP bridge for Mistral Vibe, served over streamable HTTP on the LAN. Clients connect with {"type":"http","url":"http://&lt;host&gt;:8788/mcp"}.</Overview>
+  <Category>Tools: Productivity</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="MCP HTTP Port" Target="8788" Default="8788" Mode="tcp" Description="Streamable HTTP MCP endpoint: http://host:8788/mcp" Type="Port" Display="always" Required="true" Mask="false">8788</Config>
+  <Config Name="Mistral API Key" Target="MISTRAL_API_KEY" Default="" Mode="" Description="Mistral Vibe API key" Type="Variable" Display="always" Required="true" Mask="true">MISTRAL_API_KEY</Config>
+  <Config Name="Bearer Token" Target="PIBOP_MCP_TOKEN" Default="" Mode="" Description="Optional shared secret for Authorization: Bearer" Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Vibe State" Target="/root/.vibe" Default="/mnt/user/appdata/pibop/vibe" Mode="rw" Description="Vibe config, sessions and usage log" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pibop/vibe</Config>
+  <Config Name="Unraid Shares" Target="/mnt/user" Default="/mnt/user" Mode="rw" Description="Unraid shares mounted at the same path so session cwds match the host" Type="Path" Display="always" Required="true" Mask="false">/mnt/user</Config>
+</Container>

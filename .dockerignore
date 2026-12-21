@@ -1,0 +1,6 @@
+.git
+.github
+tests
+assets
+node_modules
+*.log
