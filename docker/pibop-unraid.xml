@@ -9,9 +9,9 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/danalec/pibop</Support>
   <Project>https://github.com/danalec/pibop</Project>
-  <Overview>PiBop — MCP to ACP bridge for Mistral Vibe, served over streamable HTTP on the LAN. Clients connect with {"type":"http","url":"http://&lt;host&gt;:8788/mcp"}.</Overview>
+  <Overview>PiBop — MCP to ACP bridge for Mistral Vibe over streamable HTTP (8788) plus an OpenAI-compatible model endpoint with an HTTP credentials UI on /admin (8787). The Mistral API key is added through the admin UI and stored in appdata, never in this template. Clients connect with {"type":"http","url":"http://&lt;host&gt;:8788/mcp"} and {"baseUrl":"http://&lt;host&gt;:8789/v1"}.</Overview>
   <Category>Tools: Productivity</Category>
-  <WebUI/>
+  <WebUI>http://[IP]:[PORT:8787]/admin</WebUI>
   <TemplateURL/>
   <Icon/>
   <ExtraParams/>
@@ -22,8 +22,10 @@
   <DonateLink/>
   <Requires/>
   <Config Name="MCP HTTP Port" Target="8788" Default="8788" Mode="tcp" Description="Streamable HTTP MCP endpoint: http://host:8788/mcp" Type="Port" Display="always" Required="true" Mask="false">8788</Config>
-  <Config Name="Mistral API Key" Target="MISTRAL_API_KEY" Default="" Mode="" Description="Mistral Vibe API key" Type="Variable" Display="always" Required="true" Mask="true">MISTRAL_API_KEY</Config>
-  <Config Name="Bearer Token" Target="PIBOP_MCP_TOKEN" Default="" Mode="" Description="Optional shared secret for Authorization: Bearer" Type="Variable" Display="always" Required="false" Mask="true"></Config>
-  <Config Name="Vibe State" Target="/root/.vibe" Default="/mnt/user/appdata/pibop/vibe" Mode="rw" Description="Vibe config, sessions and usage log" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pibop/vibe</Config>
+  <Config Name="Model API + Admin UI Port" Target="8787" Default="8789" Mode="tcp" Description="OpenAI-compatible model endpoint (/v1) and credentials UI (/admin). Host port 8789 avoids clashing with Bookshelf on 8787." Type="Port" Display="always" Required="true" Mask="false">8789</Config>
+  <Config Name="Mistral API Key (optional env)" Target="MISTRAL_API_KEY" Default="" Mode="" Description="DEPRECATED: prefer adding the key in http://host:8789/admin, which stores it in appdata/pibop/vibe/pibop/secrets.json. Setting it here still works and overrides the stored key." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Admin Token (optional)" Target="PIBOP_ADMIN_TOKEN" Default="" Mode="" Description="Bearer token for /admin/api/*. Leave empty to auto-generate one into secrets.json (reads as adminToken)." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Model Client Token (optional)" Target="PIBOP_MODEL_TOKEN" Default="" Mode="" Description="Bearer token clients must send to /v1/*. Leave empty to auto-generate one into secrets.json (reads as clientToken)." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Vibe State" Target="/root/.vibe" Default="/mnt/user/appdata/pibop/vibe" Mode="rw" Description="Vibe config, sessions, usage log and pibop/secrets.json" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/pibop/vibe</Config>
   <Config Name="Unraid Shares" Target="/mnt/user" Default="/mnt/user" Mode="rw" Description="Unraid shares mounted at the same path so session cwds match the host" Type="Path" Display="always" Required="true" Mask="false">/mnt/user</Config>
 </Container>

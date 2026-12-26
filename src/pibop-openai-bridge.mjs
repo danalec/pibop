@@ -13,12 +13,23 @@ import {
   DEFAULT_PORT,
   MODELS,
   VERSION,
+  applySessionConfig,
+  clearPidFile,
   defaultUsageLog,
-  normalizeThinking,
   recordUsage,
   resolveAcpExe,
   spawnAcp,
+  writePidFile,
 } from './pibop-shared.mjs';
+import {
+  bearerMatches,
+  resolveAdminToken,
+  resolveClientToken,
+  resolveMistralKey,
+  secretsFile,
+  secretsRevision,
+} from './pibop-secrets.mjs';
+import { handleAdmin } from './pibop-admin.mjs';
 
 const HOST = process.env.VIBE_MODEL_HOST || DEFAULT_HOST;
 const PORT = Number(process.env.VIBE_MODEL_PORT || DEFAULT_PORT);
@@ -28,6 +39,13 @@ const USAGE_LOG = defaultUsageLog();
 const CLIENT_INFO = { name: 'pibop-model-bridge', version: VERSION };
 const SESSION_TTL_MS = 30 * 60 * 1000;
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
+// Bearer auth on /v1/*: on by default; disable with PIBOP_MODEL_AUTH=off.
+const MODEL_AUTH_ENABLED = !/^(off|0|false|none)$/i.test(process.env.PIBOP_MODEL_AUTH || '');
+
+// Materialize the admin + client tokens on boot so the interface works out of the box
+// and the model endpoint is protected by a token that only lives in the secrets file.
+resolveAdminToken();
+resolveClientToken();
 
 const log = (...a) => process.stderr.write('[pibop] ' + a.join(' ') + '\n');
 
@@ -78,8 +96,28 @@ function resetAcpState(reason) {
   toolRecords.clear();
 }
 
+function restartAcp(reason) {
+  const child = acp;
+  resetAcpState(reason);
+  if (child) {
+    try {
+      child.kill();
+    } catch {}
+  }
+}
+
+let acpRevision = '';
+
 function ensureAcp() {
+  // A key written through /admin bumps the secrets file: drop the old ACP child so the
+  // next request spawns it with the new MISTRAL_API_KEY.
+  const rev = secretsRevision();
+  if (acp && rev !== acpRevision) {
+    log('secrets changed; restarting vibe-acp');
+    restartAcp('secrets changed');
+  }
   if (acp) return acp;
+  acpRevision = rev;
   log('spawning', ACP_EXE);
   const child = spawnAcp(ACP_EXE, {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -425,16 +463,18 @@ async function runCompletion(body, onDelta, onReasoningDelta) {
   session.updatedAt = now;
   turn.sid = session.sid;
 
-  // Re-apply on every turn: a reused session may be switching model/thinking.
-  await acpRequest('session/set_config_option', { sessionId: session.sid, configId: 'model', value: model }, 30000);
-  await acpRequest('session/set_config_option', { sessionId: session.sid, configId: 'mode', value: 'ask' }, 30000);
-  const thinking = normalizeThinking(model, body.reasoning_effort ?? body.thinking);
-  if (thinking) {
-    await acpRequest(
-      'session/set_config_option',
-      { sessionId: session.sid, configId: 'thinking', value: thinking },
-      30000,
-    );
+  // Re-apply on every turn: a reused session may be switching model/thinking. A model Vibe
+  // will not run fails the request instead of quietly answering with another one.
+  try {
+    await applySessionConfig(acpRequest, session.sid, {
+      model,
+      thinking: body.reasoning_effort ?? body.thinking,
+      mode: 'ask',
+    });
+  } catch (e) {
+    sessions.delete(key);
+    toolRecords.delete(session.sid);
+    throw e;
   }
 
   const result = await acpRequest(
@@ -644,8 +684,30 @@ const server = http.createServer((req, res) => {
       acpExe: ACP_EXE,
       acpRunning: Boolean(acp),
       activeSessions: sessions.size,
+      modelAuth: MODEL_AUTH_ENABLED,
+      keySource: resolveMistralKey().source,
       models: MODELS.map((m) => m.id),
     });
+  }
+  // Credentials UI + API (own bearer token; never exposes the Mistral key).
+  if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+    void handleAdmin(req, res, url, {
+      onKeyChanged: () => restartAcp('api key changed'),
+      acpRunning: () => Boolean(acp),
+      modelAuth: MODEL_AUTH_ENABLED,
+    }).then((handled) => {
+      if (!handled) json(res, 404, { error: { message: 'not found: ' + url.pathname } });
+    });
+    return;
+  }
+  if (MODEL_AUTH_ENABLED && !bearerMatches(req.headers.authorization, resolveClientToken().token)) {
+    res.writeHead(401, {
+      ...CORS_HEADERS,
+      'content-type': 'application/json; charset=utf-8',
+      'www-authenticate': 'Bearer realm="pibop-model"',
+    });
+    res.end(JSON.stringify({ error: { message: 'client token required', type: 'authentication_error' } }));
+    return;
   }
   if (url.pathname === '/v1/models' || url.pathname === '/models') {
     return json(res, 200, {
@@ -665,9 +727,18 @@ const server = http.createServer((req, res) => {
   json(res, 404, { error: { message: 'not found: ' + url.pathname } });
 });
 
-server.listen(PORT, HOST, () => log(`listening on http://${HOST}:${PORT}/v1 (acp=${ACP_EXE})`));
+server.listen(PORT, HOST, () => {
+  writePidFile(process.env.PIBOP_PID_FILE, { host: HOST, port: PORT });
+  const key = resolveMistralKey();
+  log(
+    `listening on http://${HOST}:${PORT}/v1 (acp=${ACP_EXE}) | key=${key.source}` +
+      ` | model auth=${MODEL_AUTH_ENABLED ? 'bearer (clientToken in ' + secretsFile() + ')' : 'off'}` +
+      ` | admin UI at http://${HOST}:${PORT}/admin (adminToken in ${secretsFile()})`,
+  );
+});
 
 function shutdown() {
+  clearPidFile(process.env.PIBOP_PID_FILE);
   try {
     acp?.kill();
   } catch {}

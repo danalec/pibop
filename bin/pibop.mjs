@@ -6,12 +6,15 @@ import { pathToFileURL } from 'node:url';
 import {
   DEFAULT_HOST,
   DEFAULT_MCP_PORT,
+  DEFAULT_MODEL,
   DEFAULT_PORT,
   VERSION,
+  resolvePiAgentDir,
 } from '../src/pibop-shared.mjs';
 import {
   REPO_ROOT,
   installPiBop,
+  pidFilePath,
   runDoctor,
   serverStatus,
   startServer,
@@ -88,7 +91,7 @@ ${c.bold('Options (install / start / status / doctor):')}
   --vibe-acp <path>   Explicit path to vibe-acp executable
   --pi-dir <dir>      Custom pi agent config directory (default: ~/.pi/agent)
   --cwd <dir>         Default working directory for Vibe sessions
-  --default           Set vibe/mistral-large-4 as pi's default model
+  --default           Set vibe/${DEFAULT_MODEL} as pi's default model
   --no-service        Skip registering OS login autostart service
   --no-start          Configure pi without starting the background server
 
@@ -103,6 +106,19 @@ ${c.bold('Options for mcp:')}
 function flagValue(flags, key) {
   const v = flags[key];
   return typeof v === 'string' ? v : undefined;
+}
+
+// `--port` as an integer in range, undefined when absent; anything else is a fatal error,
+// since a bad port would otherwise end up in models.json and the launchers.
+function portFlagValue(flags) {
+  const v = flagValue(flags, 'port');
+  if (v === undefined) return undefined;
+  const text = v.trim();
+  if (!/^[0-9]+$/.test(text) || Number(text) < 1 || Number(text) > 65535) {
+    console.error(c.red(`pibop error: --port must be an integer between 1 and 65535 (got "${v}")`));
+    process.exit(1);
+  }
+  return Number(text);
 }
 
 async function main() {
@@ -120,7 +136,7 @@ async function main() {
   const commonOpts = {
     piAgentDir: flagValue(flags, 'pi-dir'),
     host: flagValue(flags, 'host'),
-    port: flagValue(flags, 'port') ? Number(flagValue(flags, 'port')) : undefined,
+    port: portFlagValue(flags),
     vibeAcpPath: flagValue(flags, 'vibe-acp'),
     cwd: flagValue(flags, 'cwd'),
   };
@@ -160,7 +176,7 @@ async function main() {
       }
 
       console.log('\n' + c.bold('Next steps:'));
-      console.log('  pi --model vibe/mistral-large-4');
+      console.log(`  pi --model vibe/${DEFAULT_MODEL}`);
       console.log('  pibop doctor');
       console.log('\n' + c.dim('See you, space piboy.'));
       break;
@@ -242,6 +258,8 @@ async function main() {
       if (commonOpts.port) process.env.VIBE_MODEL_PORT = String(commonOpts.port);
       if (commonOpts.vibeAcpPath) process.env.VIBE_ACP_EXE = commonOpts.vibeAcpPath;
       if (commonOpts.cwd) process.env.VIBE_BRIDGE_CWD = commonOpts.cwd;
+      // Foreground, but `pibop status`/`stop` should still find it.
+      process.env.PIBOP_PID_FILE = pidFilePath(commonOpts.piAgentDir || resolvePiAgentDir());
       await import(pathToFileURL(path.join(REPO_ROOT, 'src', 'pibop-openai-bridge.mjs')).href);
       break;
     }

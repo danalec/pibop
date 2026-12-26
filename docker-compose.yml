@@ -1,8 +1,14 @@
-# PiBop MCP over streamable HTTP — LAN-wide Mistral Vibe bridge for pi harnesses.
+# PiBop — MCP (streamable HTTP) + OpenAI-compatible model endpoint on the LAN.
 #
-#   MISTRAL_API_KEY=... docker compose up -d --build
+#   docker compose up -d --build
 #
-# Clients register:  { "type": "http", "url": "http://<host>:8788/mcp" }
+# No secret goes in this file. After the container is up:
+#   1. Read the generated admin token from the persisted volume or set PIBOP_ADMIN_TOKEN:
+#        docker exec pibop cat /root/.vibe/pibop/secrets.json
+#   2. Open http://<host>:8789/admin (or POST /admin/api/key) and paste the Mistral API key.
+#   3. Read the client token from the same page (or PIBOP_MODEL_TOKEN) and use it as the
+#      provider apiKey in ~/.pi/agent/models.json:
+#        { "providers": { "vibe": { "baseUrl": "http://<host>:8789/v1", "apiKey": "<clientToken>", ... } } }
 services:
   pibop:
     build: .
@@ -10,14 +16,18 @@ services:
     container_name: pibop
     restart: unless-stopped
     ports:
-      - "8788:8788"
+      - "8788:8788"                  # MCP streamable HTTP: http://<host>:8788/mcp
+      - "${PIBOP_MODEL_HOST_PORT:-8789}:8787"  # OpenAI-compatible API + /admin UI
     environment:
-      MISTRAL_API_KEY: ${MISTRAL_API_KEY:?set MISTRAL_API_KEY}
-      # Optional shared secret; when set clients must send Authorization: Bearer <token>
-      PIBOP_MCP_TOKEN: ${PIBOP_MCP_TOKEN:-}
+      # Optional overrides; when unset the tokens are generated into secrets.json.
+      PIBOP_ADMIN_TOKEN: ${PIBOP_ADMIN_TOKEN:-}
+      PIBOP_MODEL_TOKEN: ${PIBOP_MODEL_TOKEN:-}
+      # Optional: keeps /v1 open on the LAN (auth is ON by default).
+      PIBOP_MODEL_AUTH: ${PIBOP_MODEL_AUTH:-on}
       VIBE_BRIDGE_CWD: /mnt/user
+      VIBE_BRIDGE_USAGE_LOG: /root/.vibe/bridge-usage.jsonl
     volumes:
-      # Vibe state (config, sessions, usage log) persists across recreates
+      # Vibe state + pibop/secrets.json (Mistral key, admin/client tokens) persist here.
       - /mnt/user/appdata/pibop/vibe:/root/.vibe
       # Unraid shares at the same paths inside and outside, so cwds passed by clients match
       - /mnt/user:/mnt/user

@@ -59,10 +59,11 @@ pibop install
 
 ### What the installer does
 
-- Safely backs up and merges `~/.pi/agent/mcp.json`, `~/.pi/agent/models.json`, and `~/.pi/agent/settings.json` (preserving all existing servers, providers, and models).
+- Safely backs up and merges `~/.pi/agent/mcp.json`, `~/.pi/agent/models.json`, and `~/.pi/agent/settings.json` (preserving all existing servers, providers, and models). These files carry keys, so backups are written owner-only (`0600`).
+- Registers `providers.vibe` with the model bridge's client token; the bridge answers `401` to any other key. `vibe/*` entries for models that have left the catalog are dropped; a default model known by an old name (`mistral-5`) follows it to its current id.
 - Registers login autostart (`systemd --user` on Linux, `launchd` on macOS, hidden Startup launcher on Windows; pass `--no-service` to skip).
-- Starts the local model bridge and verifies `http://127.0.0.1:8787/health`.
-- Pass `--default` to make `vibe/mistral-large-4` your default `pi` model immediately.
+- Starts the local model bridge and verifies `http://127.0.0.1:8787/health`. The bridge records its pid file however it is started (login launcher, service manager, `pibop serve`), so `pibop stop` and `pibop status` work for all of them.
+- Pass `--default` to make `vibe/deepseek-v4.1-flash` your default `pi` model immediately.
 
 To remove everything cleanly later:
 
@@ -78,11 +79,32 @@ pibop uninstall
 
 ```bash
 pi --model vibe/mistral-large-4
+pi --model vibe/mistral-5-flash --thinking high
 pi --model vibe/deepseek-v4.1-flash --thinking low
 pi --list-models vibe
 ```
 
-Included models: `mistral-large-4`, `deepseek-v4.1-flash`, `mistral-medium-3.5`, `zai-glm-5-3`, `zai-glm-5-3-flash`.
+Included models: `mistral-5-flash`, `mistral-large-4`, `deepseek-v4.1-flash`, `mistral-medium-3.5`, `zai-glm-5-3`, `zai-glm-5-3-flash`.
+
+### Model names and thinking levels
+
+| PiBop | Vibe id | Thinking levels |
+|---|---|---|
+| `mistral-5-flash` (`mistral-5` for short) | `mistral-5-0-flash` | low, high, max |
+| `deepseek-v4.1-flash` | `deepseek-v4-1-flash-1017` | off, low, high, max |
+| `mistral-large-4` | `mistral-large-4-0` | low, medium, high |
+| `mistral-medium-3.5` | `mistral-medium-latest` | off, high |
+| `zai-glm-5-3`, `zai-glm-5-3-flash` | same | low, high, max |
+
+- Vibe's own ids and aliases are accepted wherever a model is named (`--model`, the `model` argument of `pibop_new` / `pibop_prompt`, the OpenAI `model` field). A `[[models]]` alias from `~/.vibe/config.toml` is preferred over the server id.
+- A thinking level the model does not have becomes the nearest one it does (`medium` on Mistral 5 → `low`), so a turn is never rejected with a 400.
+- Vibe only runs models listed in `allowed_models` of its `~/.vibe/config.toml`. One left out is reported as an error naming the models Vibe can select, never swapped silently for another. To use Mistral 5 with a personalised config, add it:
+
+  ```toml
+  allowed_models = ["mistral-large-4", "mistral-5-0-flash"]
+  ```
+
+- Vibe saves the last model and thinking level PiBop sets as the default for that Vibe home.
 
 ### Delegate tasks to Vibe via MCP
 
@@ -99,6 +121,11 @@ pibop serve   # run HTTP model bridge in foreground
 pibop mcp     # run MCP stdio bridge directly
 pibop mcp --http --host 0.0.0.0 --port 8788   # streamable HTTP MCP for the LAN
 ```
+
+`pibop doctor` checks Node, `vibe-acp` and the three pi config files, then asks the bridge at
+the address in `models.json` (the one `pi` uses) whether it is healthy and whether it accepts
+the `apiKey` there. A stale or rotated client token is a `401` on every `vibe/*` turn, so
+anything short of the bridge's confirmation is reported as a failure.
 
 ### MCP over streamable HTTP / Docker
 
@@ -132,12 +159,67 @@ For Docker / Unraid, see `Dockerfile`, `docker-compose.yml` and
 `docker/pibop-unraid.xml`:
 
 ```bash
-MISTRAL_API_KEY=... docker compose up -d --build
+docker compose up -d --build
 ```
+
+The container runs both services in one process (`src/pibop-all.mjs`): MCP on
+`8788` and the OpenAI-compatible model endpoint on `8787` (published as `8789`
+in the compose file, because `8787` is often already taken on Unraid).
 
 The container mounts `/mnt/user:/mnt/user` (same path inside and outside), so
 session `cwd` values passed to `pibop_new`/`pibop_prompt` must be container paths
 (e.g. `/mnt/user/appdata/...`), not Windows paths.
+
+### Credentials over HTTP (`/admin`)
+
+No secret lives in `docker-compose.yml`, the Unraid template or the image. The
+Mistral API key and the LAN bearer tokens are stored in
+`~/.vibe/pibop/secrets.json` (mode `0600`), i.e. `/mnt/user/appdata/pibop/vibe/pibop/secrets.json`
+on Unraid.
+
+On first start PiBop generates an **admin token** and a **client token** in that
+file. Read the admin token with:
+
+```bash
+docker exec pibop cat /root/.vibe/pibop/secrets.json
+```
+
+Then open `http://<host>:8789/admin`, paste the admin token and save the Mistral
+API key. Saving a key restarts `vibe-acp` so the new key is used immediately.
+The page also shows the client token to put in `models.json`. The same API
+works over curl:
+
+```bash
+# status (masked key + client token)
+curl -s -H "Authorization: Bearer $ADMIN" http://<host>:8789/admin/api/status
+# add / replace the Mistral API key
+curl -s -X POST -H "Authorization: Bearer $ADMIN" -H 'content-type: application/json' \
+     -d '{"api_key":"mstrl_..."}' http://<host>:8789/admin/api/key
+# remove it
+curl -s -X DELETE -H "Authorization: Bearer $ADMIN" http://<host>:8789/admin/api/key
+# rotate the client token used by /v1/*
+curl -s -X POST -H "Authorization: Bearer $ADMIN" http://<host>:8789/admin/api/client-token/rotate
+```
+
+`/v1/*` requires `Authorization: Bearer <clientToken>` by default
+(`PIBOP_MODEL_AUTH=off` disables it). In `~/.pi/agent/models.json`:
+
+```json
+{
+  "providers": {
+    "vibe": {
+      "name": "Mistral Vibe (ACP)",
+      "baseUrl": "http://<host>:8789/v1",
+      "api": "openai-completions",
+      "apiKey": "<clientToken>"
+    }
+  }
+}
+```
+
+An admin token, client token or key supplied through the environment
+(`PIBOP_ADMIN_TOKEN`, `PIBOP_MODEL_TOKEN`, `MISTRAL_API_KEY`) always overrides
+the stored value.
 
 ---
 
@@ -150,12 +232,17 @@ session `cwd` values passed to `pibop_new`/`pibop_prompt` must be container path
 | `VIBE_MODEL_PORT` | `8787` | Port for the HTTP bridge |
 | `VIBE_BRIDGE_CWD` | current working directory | Default workspace directory for new ACP sessions |
 | `VIBE_BRIDGE_USAGE_LOG` | `~/.vibe/bridge-usage.jsonl` | JSONL file for per-turn token accounting |
+| `PIBOP_PID_FILE` | unset | Set by `pibop start`, `pibop serve` and the launchers: the model bridge records its pid here for `pibop stop` / `status` |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Override `pi` config directory |
 | `PIBOP_MCP_HTTP` | unset | `1` serves the MCP bridge over streamable HTTP instead of stdio |
 | `PIBOP_MCP_HOST` | `127.0.0.1` | Bind address for the MCP HTTP server |
 | `PIBOP_MCP_PORT` | `8788` | Port for the MCP HTTP server |
 | `PIBOP_MCP_PATH` | `/mcp` | Endpoint path for the MCP HTTP server |
 | `PIBOP_MCP_TOKEN` | unset | Optional bearer token required on the MCP HTTP endpoint |
+| `PIBOP_ADMIN_TOKEN` | generated in `secrets.json` | Bearer token for `/admin/api/*` |
+| `PIBOP_MODEL_TOKEN` | generated in `secrets.json` | Bearer token required on the model endpoint `/v1/*` |
+| `PIBOP_MODEL_AUTH` | `on` | `off` disables the `/v1/*` bearer requirement |
+| `PIBOP_SECRETS_FILE` | `~/.vibe/pibop/secrets.json` | Override the secrets file path |
 
 ---
 
@@ -174,8 +261,11 @@ pibop/
 │   └── pibop-model-server.sh   # Linux/macOS foreground launcher
 ├── src/
 │   ├── pibop-shared.mjs        # Shared config, vibe-acp discovery, usage logging
-│   ├── pibop-mcp-bridge.mjs    # MCP stdio server → ACP client
+│   ├── pibop-secrets.mjs       # Secrets store (Mistral key + admin/client tokens)
+│   ├── pibop-admin.mjs         # /admin HTTP credentials UI + API
+│   ├── pibop-mcp-bridge.mjs    # MCP stdio/HTTP server → ACP client
 │   ├── pibop-openai-bridge.mjs # OpenAI-compatible HTTP server → ACP client
+│   ├── pibop-all.mjs           # Container entrypoint: MCP + model endpoint
 │   ├── pibop-installer.mjs     # Cross-platform pi config & service installer
 │   └── remember-model.ts       # pi extension: sticky last-used model
 ├── install.sh                  # Linux & macOS one-line / local installer

@@ -6,14 +6,20 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import {
+  MODELS,
   VERSION,
+  applySessionConfig,
+  configSummary,
   defaultUsageLog,
   recordUsage,
   resolveAcpExe,
   spawnAcp,
 } from './pibop-shared.mjs';
+import { secretsRevision } from './pibop-secrets.mjs';
 
 const ACP_EXE = resolveAcpExe();
 const DEFAULT_CWD = process.env.VIBE_BRIDGE_CWD || process.cwd();
@@ -21,6 +27,26 @@ const USAGE_LOG = defaultUsageLog();
 const CLIENT_INFO = { name: 'pibop-mcp-bridge', version: VERSION };
 
 const log = (...a) => process.stderr.write('[pibop-mcp] ' + a.join(' ') + '\n');
+
+function resolveSessionCwd(raw) {
+  const wanted = typeof raw === 'string' && raw.trim() ? raw.trim() : DEFAULT_CWD;
+  if (process.platform !== 'win32' && (/^[A-Za-z]:[\\/]/.test(wanted) || wanted.includes('\\'))) {
+    throw new Error(
+      `cwd '${wanted}' is a Windows path; the pibop container only sees POSIX paths (use /mnt/user/...)`,
+    );
+  }
+  const resolved = path.resolve(DEFAULT_CWD, wanted);
+  let stat;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new Error(`cwd '${wanted}' does not exist (resolved to '${resolved}')`);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`cwd '${wanted}' is not a directory (resolved to '${resolved}')`);
+  }
+  return resolved;
+}
 
 // ---------------------------------------------------------------- ACP client
 
@@ -30,8 +56,12 @@ let acpDecoder = new StringDecoder('utf8');
 let acpId = 0;
 let initialized = false;
 let initPromise = null;
+let acpRevision = '';
 const pending = new Map();
 const updateSubs = new Set();
+// Last config vibe-acp reported per session: a thinking-only prompt needs no probing set,
+// since Vibe stores any level it is given.
+const sessionConfigs = new Map();
 
 function resetAcpState(reason) {
   acp = null;
@@ -44,10 +74,23 @@ function resetAcpState(reason) {
     reject(new Error(reason));
   }
   pending.clear();
+  sessionConfigs.clear();
 }
 
 function ensureAcp() {
+  // A key saved through the model bridge's /admin bumps the secrets file: respawn ACP so
+  // its MISTRAL_API_KEY picks up the new value.
+  const rev = secretsRevision();
+  if (acp && rev !== acpRevision) {
+    log('secrets changed; restarting vibe-acp');
+    const child = acp;
+    resetAcpState('secrets changed');
+    try {
+      child.kill();
+    } catch {}
+  }
   if (acp) return acp;
+  acpRevision = rev;
   log('spawning', ACP_EXE);
   const child = spawnAcp(ACP_EXE, {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -168,31 +211,14 @@ async function acpInit() {
   return initPromise;
 }
 
-async function applyConfig(sessionId, { model, thinking, mode }) {
-  const applied = [];
-  for (const [configId, value] of [
-    ['model', model],
-    ['thinking', thinking],
-    ['mode', mode],
-  ]) {
-    if (value === undefined || value === null || value === '') continue;
-    await acpRequest('session/set_config_option', { sessionId, configId, value: String(value) });
-    applied.push(`${configId}=${value}`);
-  }
-  return applied;
-}
-
-function configSummary(result) {
-  const opts = result.configOptions || [];
-  const pick = (id) => opts.find((o) => o.id === id)?.currentValue;
-  return {
-    mode: result.modes?.currentModeId || pick('mode'),
-    model: pick('model'),
-    thinking: pick('thinking'),
-  };
-}
-
 // ---------------------------------------------------------------- MCP tools
+
+const MODEL_IDS = MODELS.map((m) => m.id).join(', ');
+const MODEL_DESCRIPTION =
+  `Model id or alias: ${MODEL_IDS} ('mistral-5' is accepted for mistral-5-flash). ` +
+  'Resolved against the models this Vibe home can select; anything else fails with that list.';
+const THINKING_DESCRIPTION =
+  'none | low | medium | high | xhigh | max. Adjusted to the nearest level the model supports.';
 
 const tools = [
   {
@@ -203,11 +229,8 @@ const tools = [
       type: 'object',
       properties: {
         cwd: { type: 'string', description: 'Working directory for the session (default: bridge cwd).' },
-        model: {
-          type: 'string',
-          description: 'e.g. mistral-large-4, deepseek-v4.1-flash, mistral-medium-3.5, zai-glm-5-3, zai-glm-5-3-flash.',
-        },
-        thinking: { type: 'string', description: 'none | low | medium | high | xhigh | max (model dependent).' },
+        model: { type: 'string', description: MODEL_DESCRIPTION },
+        thinking: { type: 'string', description: THINKING_DESCRIPTION },
         mode: { type: 'string', description: 'ask | accept-edits | smart-approve | auto-approve.' },
       },
     },
@@ -224,8 +247,8 @@ const tools = [
           type: 'string',
           description: 'Task for Vibe. It has its own tools and can edit files in the session cwd.',
         },
-        model: { type: 'string', description: 'Switch model before this prompt.' },
-        thinking: { type: 'string', description: 'Switch thinking level before this prompt.' },
+        model: { type: 'string', description: 'Switch model before this prompt. ' + MODEL_DESCRIPTION },
+        thinking: { type: 'string', description: 'Switch thinking level before this prompt. ' + THINKING_DESCRIPTION },
         mode: { type: 'string', description: 'Switch approval mode before this prompt.' },
         showTools: { type: 'boolean', description: 'Append the tool-call trace (default false).' },
         showThinking: { type: 'boolean', description: 'Include model reasoning/thought chunks (default false).' },
@@ -280,18 +303,30 @@ async function callTool(name, args) {
   const a = args || {};
   switch (name) {
     case 'pibop_new': {
-      const cwd = a.cwd || DEFAULT_CWD;
+      const cwd = resolveSessionCwd(a.cwd);
       const r = await acpRequest('session/new', { cwd, mcpServers: [] }, 60000);
-      const applied = await applyConfig(r.sessionId, a);
-      const cfg = configSummary(r);
+      let session;
+      try {
+        session = await applySessionConfig(acpRequest, r.sessionId, a, { configResult: r });
+      } catch (e) {
+        // The session is useless without the model that was asked for.
+        try {
+          await acpRequest('session/close', { sessionId: r.sessionId }, 15000);
+        } catch {}
+        throw e;
+      }
+      sessionConfigs.set(r.sessionId, session.configResult);
       return (
-        `sessionId: ${r.sessionId}\ncwd: ${cwd}\nconfig: ${JSON.stringify(cfg)}` +
-        (applied.length ? `\napplied: ${applied.join(', ')}` : '')
+        `sessionId: ${r.sessionId}\ncwd: ${cwd}\nconfig: ${JSON.stringify(configSummary(session.configResult))}` +
+        (session.applied.length ? `\napplied: ${session.applied.join(', ')}` : '')
       );
     }
     case 'pibop_prompt': {
       if (!a.sessionId || !a.prompt) throw new Error('sessionId and prompt are required');
-      const applied = await applyConfig(a.sessionId, a);
+      const { applied, configResult } = await applySessionConfig(acpRequest, a.sessionId, a, {
+        configResult: sessionConfigs.get(a.sessionId) || null,
+      });
+      if (configResult) sessionConfigs.set(a.sessionId, configResult);
       const messageChunks = [];
       const thoughtChunks = [];
       const toolsUsed = [];
@@ -371,15 +406,16 @@ async function callTool(name, args) {
         'session/load',
         {
           sessionId: a.sessionId,
-          cwd: a.cwd || DEFAULT_CWD,
+          cwd: resolveSessionCwd(a.cwd),
           mcpServers: [],
         },
         60000,
       );
-      const applied = await applyConfig(a.sessionId, a);
+      const session = await applySessionConfig(acpRequest, a.sessionId, a, { configResult: r });
+      sessionConfigs.set(a.sessionId, session.configResult);
       return (
-        `loaded: ${a.sessionId}\nconfig: ${JSON.stringify(configSummary(r))}` +
-        (applied.length ? `\napplied: ${applied.join(', ')}` : '')
+        `loaded: ${a.sessionId}\nconfig: ${JSON.stringify(configSummary(session.configResult))}` +
+        (session.applied.length ? `\napplied: ${session.applied.join(', ')}` : '')
       );
     }
     case 'pibop_fork': {
@@ -388,15 +424,18 @@ async function callTool(name, args) {
         'session/fork',
         {
           sessionId: a.sessionId,
-          cwd: a.cwd || DEFAULT_CWD,
+          cwd: resolveSessionCwd(a.cwd),
         },
         60000,
       );
+      // The branch starts out configured like the session it was forked from.
+      if (sessionConfigs.has(a.sessionId)) sessionConfigs.set(r.sessionId, sessionConfigs.get(a.sessionId));
       return `forked sessionId: ${r.sessionId}`;
     }
     case 'pibop_close': {
       if (!a.sessionId) throw new Error('sessionId is required');
       await acpRequest('session/close', { sessionId: a.sessionId }, 30000);
+      sessionConfigs.delete(a.sessionId);
       return `closed: ${a.sessionId}`;
     }
     case 'pibop_usage': {
@@ -580,6 +619,9 @@ function startHttpServer() {
     });
   });
 
+  server.requestTimeout = 0;
+  server.timeout = 0;
+  server.keepAliveTimeout = 65000;
   server.listen(HTTP_PORT, HTTP_HOST, () => {
     log(
       `http ready on http://${HTTP_HOST}:${HTTP_PORT}${HTTP_PATH}` +

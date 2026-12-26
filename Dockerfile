@@ -1,5 +1,6 @@
-# PiBop MCP server over streamable HTTP (Mistral Vibe ACP + Node).
-# Serves the 7 pibop_* MCP tools on http://0.0.0.0:8788/mcp for every harness on the LAN.
+# PiBop container: MCP over streamable HTTP (8788) + OpenAI-compatible model endpoint (8787).
+# The Mistral API key is NOT baked in: add it through the /admin HTTP interface (or the
+# secrets file mounted from appdata). See README.md.
 
 FROM node:22-bookworm-slim
 
@@ -30,11 +31,13 @@ ENV VIBE_ACP_EXE=/usr/local/bin/vibe-acp \
     PIBOP_MCP_HTTP=1 \
     PIBOP_MCP_HOST=0.0.0.0 \
     PIBOP_MCP_PORT=8788 \
-    PIBOP_MCP_PATH=/mcp
+    PIBOP_MCP_PATH=/mcp \
+    VIBE_MODEL_HOST=0.0.0.0 \
+    VIBE_MODEL_PORT=8787
 
-EXPOSE 8788
+EXPOSE 8787 8788
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD node -e "fetch('http://127.0.0.1:' + (process.env.PIBOP_MCP_PORT || 8788) + '/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+    CMD node -e "Promise.all([fetch('http://127.0.0.1:' + (process.env.PIBOP_MCP_PORT || 8788) + '/health'), fetch('http://127.0.0.1:' + (process.env.VIBE_MODEL_PORT || 8787) + '/health')]).then((rs) => process.exit(rs.every((r) => r.ok) ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["node", "src/pibop-mcp-bridge.mjs", "--http"]
+CMD ["node", "src/pibop-all.mjs"]
