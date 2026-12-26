@@ -11,7 +11,6 @@ import {
   DEFAULT_HOST,
   DEFAULT_MODEL,
   DEFAULT_PORT,
-  MODELS,
   VERSION,
   applySessionConfig,
   clearPidFile,
@@ -30,6 +29,11 @@ import {
   secretsRevision,
 } from './pibop-secrets.mjs';
 import { handleAdmin } from './pibop-admin.mjs';
+import {
+  fallbackModelCatalog,
+  loadModelCatalog,
+  parseModelCatalog,
+} from './pibop-catalog.mjs';
 
 const HOST = process.env.VIBE_MODEL_HOST || DEFAULT_HOST;
 const PORT = Number(process.env.VIBE_MODEL_PORT || DEFAULT_PORT);
@@ -46,6 +50,14 @@ const MODEL_AUTH_ENABLED = !/^(off|0|false|none)$/i.test(process.env.PIBOP_MODEL
 // and the model endpoint is protected by a token that only lives in the secrets file.
 resolveAdminToken();
 resolveClientToken();
+
+// The advertised catalog starts static and is refreshed from ACP (five-minute TTL) when
+// /v1/models is asked and whenever a session opens.
+const CATALOG_TTL_MS = 5 * 60 * 1000;
+
+let modelCatalog = fallbackModelCatalog();
+let catalogFetchedAt = 0;
+let catalogPromise = null;
 
 const log = (...a) => process.stderr.write('[pibop] ' + a.join(' ') + '\n');
 
@@ -393,19 +405,49 @@ function serializeMessages(messages, toolPrefix = '') {
   return out.join('\n\n');
 }
 
-function pickModel(requested) {
-  if (!requested || !String(requested).trim()) return DEFAULT_MODEL;
+function updateModelCatalog(configOptions) {
+  const discovered = parseModelCatalog(configOptions);
+  if (discovered.source === 'acp') {
+    modelCatalog = discovered;
+    catalogFetchedAt = Date.now();
+  }
+  return modelCatalog;
+}
+
+async function getModelCatalog() {
+  if (catalogPromise) return catalogPromise;
+  if (catalogFetchedAt && Date.now() - catalogFetchedAt < CATALOG_TTL_MS) return modelCatalog;
+
+  catalogPromise = (async () => {
+    const discovered = await loadModelCatalog({ acpExe: ACP_EXE, cwd: DEFAULT_CWD });
+    if (discovered.error) log('catalog discovery failed:', discovered.error);
+    // Never replace a working dynamic catalog with the static fallback just
+    // because a later refresh failed.
+    if (discovered.source === 'acp' || modelCatalog.source !== 'acp') {
+      modelCatalog = discovered;
+    }
+    catalogFetchedAt = Date.now();
+    return modelCatalog;
+  })().finally(() => {
+    catalogPromise = null;
+  });
+  return catalogPromise;
+}
+
+function pickModel(requested, catalog = modelCatalog) {
+  if (!requested || !String(requested).trim()) return catalog.defaultModel || DEFAULT_MODEL;
   return String(requested).trim().replace(/^vibe\//, '');
 }
 
 // ---------------------------------------------------------------- completion
 
 async function runCompletion(body, onDelta, onReasoningDelta) {
+  const catalog = await getModelCatalog();
   await acpInit();
   const now = Date.now();
   await sweepExpiredSessions(now);
 
-  const model = pickModel(body.model);
+  const model = pickModel(body.model, catalog);
   const messages = Array.isArray(body.messages) ? body.messages : [];
   const key = conversationKey(messages);
 
@@ -438,6 +480,7 @@ async function runCompletion(body, onDelta, onReasoningDelta) {
   if (!session) {
     const cwd = typeof body.vibe_cwd === 'string' && body.vibe_cwd ? body.vibe_cwd : DEFAULT_CWD;
     const nw = await acpRequest('session/new', { cwd, mcpServers: [] }, 60000);
+    updateModelCatalog(nw.configOptions);
     const sid = nw.sessionId;
     session = {
       sid,
@@ -584,8 +627,9 @@ async function handleChat(req, res) {
     });
   }
 
+  const catalog = await getModelCatalog();
   const id = 'chatcmpl-' + crypto.randomUUID().slice(0, 12);
-  const model = pickModel(body.model);
+  const model = pickModel(body.model, catalog);
   const streaming = body.stream === true;
   log(
     `request model=${model} messages=${body.messages?.length || 0} tools=${body.tools?.length || 0} stream=${streaming}`,
@@ -686,7 +730,9 @@ const server = http.createServer((req, res) => {
       activeSessions: sessions.size,
       modelAuth: MODEL_AUTH_ENABLED,
       keySource: resolveMistralKey().source,
-      models: MODELS.map((m) => m.id),
+      models: modelCatalog.models.map((m) => m.id),
+      defaultModel: modelCatalog.defaultModel,
+      catalogSource: modelCatalog.source,
     });
   }
   // Credentials UI + API (own bearer token; never exposes the Mistral key).
@@ -710,16 +756,19 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url.pathname === '/v1/models' || url.pathname === '/models') {
-    return json(res, 200, {
+    void getModelCatalog().then((catalog) => json(res, 200, {
       object: 'list',
-      data: MODELS.map((m) => ({
+      data: catalog.models.map((m) => ({
         id: m.id,
         object: 'model',
         created: 0,
         owned_by: 'mistral-vibe-acp',
         name: m.name,
       })),
-    });
+    })).catch((error) => json(res, 500, {
+      error: { message: error.message, type: 'catalog_error' },
+    }));
+    return;
   }
   if ((url.pathname === '/v1/chat/completions' || url.pathname === '/chat/completions') && req.method === 'POST') {
     return void handleChat(req, res);

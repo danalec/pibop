@@ -13,6 +13,8 @@ export const DEFAULT_PORT = 8787;
 export const DEFAULT_MCP_PORT = 8788;
 export const DEFAULT_MODEL = 'deepseek-v4.1-flash';
 
+// Offline fallback only. The HTTP bridge and installer replace this list with
+// the model options advertised by Vibe over ACP whenever discovery succeeds.
 export const MODELS = [
   {
     id: 'mistral-5-flash',
@@ -136,9 +138,10 @@ export const MODEL_ALIASES = {
   'mistral-5': 'mistral-5-flash',
 };
 
-// Thinking levels the API accepts for each model. Vibe reports the "no reasoning" level as
-// `off`; `none` is accepted as a synonym. DeepSeek also takes xhigh, which Vibe's catalog
-// leaves out but Mistral's API and hand-written aliases offer.
+// Thinking levels the API accepts for each model: the offline fallback catalog. Models
+// discovered over ACP carry their own levels through pibop-catalog.mjs. Vibe reports the
+// "no reasoning" level as `off`; `none` is accepted as a synonym. DeepSeek also takes
+// xhigh, which Vibe's catalog leaves out but Mistral's API and hand-written aliases offer.
 export const MODEL_THINKING = {
   'mistral-5-flash': ['low', 'high', 'max'],
   'deepseek-v4.1-flash': ['off', 'low', 'high', 'xhigh', 'max'],
@@ -535,33 +538,21 @@ export function buildMcpServerEntry({ nodePath, mcpBridgePath, vibeAcpPath, cwd,
   };
 }
 
-export function buildMcpHttpServerEntry({ url, token, exposure = 'direct' } = {}) {
-  return {
-    type: 'http',
-    url,
-    ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-    timeout: 600,
-    enabled: true,
-    exposure,
-    description:
-      'PiBop — Cowboy Bebop-style MCP to ACP bridge for Mistral Vibe (streamable HTTP). See you, space piboy. Delegate work with pibop_new/pibop_prompt/pibop_fork.',
-  };
-}
-
 // `apiKey` must be the model bridge's client token (resolveClientToken): the bridge
-// answers 401 on /v1/* without it.
-export function buildModelProviderEntry({ host = DEFAULT_HOST, port = DEFAULT_PORT, apiKey } = {}) {
+// answers 401 on /v1/* without it. `models` is the catalog to advertise (discovered
+// over ACP, or the static fallback).
+export function buildModelProviderEntry({ host = DEFAULT_HOST, port = DEFAULT_PORT, apiKey, models = MODELS } = {}) {
   return {
     name: 'Mistral Vibe (ACP)',
     baseUrl: `http://${host}:${port}/v1`,
     api: 'openai-completions',
     apiKey,
-    models: MODELS,
+    models,
   };
 }
 
-export function buildEnabledModels() {
-  return MODELS.map((m) => `vibe/${m.id}`);
+export function buildEnabledModels(models = MODELS) {
+  return models.map((m) => `vibe/${m.id}`);
 }
 
 // A model bridge launched with PIBOP_PID_FILE records itself there, so `pibop stop` and

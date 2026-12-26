@@ -39,6 +39,12 @@ import {
   uninstallPiBop,
   windowsStartupVbs,
 } from '../src/pibop-installer.mjs';
+import {
+  fetchModelCatalog,
+  getModelThinkingLevels,
+  loadModelCatalog,
+  parseModelCatalog,
+} from '../src/pibop-catalog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -80,7 +86,10 @@ async function stopChildAndClean(child, dir) {
 // MOCK_VIBE_PROFILE=custom adds hand-written [[models]] aliases like a personalised
 // ~/.vibe/config.toml; MOCK_VIBE_ALLOWED=<id,id> restricts what "Vibe" will run;
 // MOCK_VIBE_STORED=<id=level,...> pre-loads the level last used on a model.
-function createMockAcp(dir) {
+// When `modelOption` is given, the mock answers session/new with just that ACP model
+// option (like the installer's dynamic catalog probe sees); otherwise it simulates a full
+// Vibe session with the CATALOG machinery above.
+function createMockAcp(dir, modelOption = null) {
   const scriptPath = path.join(dir, 'mock-vibe-acp.mjs');
   const isWin = process.platform === 'win32';
   const binPath = path.join(dir, isWin ? 'mock-vibe-acp.cmd' : 'mock-vibe-acp');
@@ -91,6 +100,9 @@ import readline from 'node:readline';
 let seq = 0;
 let initialized = false;
 const sessions = new Map();
+
+// Set when the caller wants session/new to answer with this single ACP option.
+const modelOption = ${JSON.stringify(modelOption)};
 
 const CATALOG = {
   'mistral-large-4-0': ['low', 'medium', 'high'],
@@ -165,6 +177,14 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.method === 'session/new') {
+    if (modelOption) {
+      // A catalog probe sees just the ACP model option, but the session still behaves
+      // like a full one so the bridge can complete turns against it.
+      const sid = 'sess_' + (++seq);
+      sessions.set(sid, newSession(msg.params.cwd));
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid, configOptions: [modelOption] } });
+      return;
+    }
     const sid = 'sess_' + (++seq);
     sessions.set(sid, newSession(msg.params.cwd));
     send({
@@ -344,6 +364,45 @@ rl.on('line', (line) => {
     fs.chmodSync(binPath, 0o755);
   }
   return binPath;
+}
+
+// An ACP model option shaped like Vibe's: flat entries plus a select group, so
+// parseModelCatalog has to flatten, and metadata that overrides the static catalog.
+function makeDynamicModelOption() {
+  return {
+    id: 'model',
+    name: 'Model',
+    type: 'select',
+    currentValue: 'mistral-5-0-flash',
+    options: [
+      {
+        value: 'mistral-large-4-0',
+        name: 'Mistral Large 4',
+        _meta: { thinking_levels: ['low', 'medium', 'high'] },
+      },
+      {
+        group: 'preview',
+        name: 'Preview',
+        options: [
+          {
+            value: 'mistral-5-0-flash',
+            name: 'Mistral 5 Flash (Preview)',
+            _meta: { thinking_levels: ['low', 'high', 'max'] },
+          },
+          {
+            value: 'mistral-5-0-nano',
+            name: 'Mistral 5 Nano (Preview)',
+            _meta: { thinking_levels: ['low', 'high', 'max'] },
+          },
+        ],
+      },
+      {
+        value: 'deepseek-v4-1-flash-1017',
+        name: 'DeepSeek V4.1 Flash',
+        _meta: { thinking_levels: ['off', 'low', 'high', 'max'] },
+      },
+    ],
+  };
 }
 
 function httpRequest({ port, method = 'GET', urlPath, body, headers = {} }) {
@@ -579,6 +638,44 @@ test('pibop-shared: model catalog, session config, thinking levels, resolveAcpEx
     assert.equal(row.sessionId, 's1');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('pibop-catalog: discovers all ACP options, groups, thinking levels, and fallback', async () => {
+  const parsed = parseModelCatalog([makeDynamicModelOption()]);
+  assert.equal(parsed.source, 'acp');
+  assert.equal(parsed.defaultModel, 'mistral-5-0-flash');
+  assert.deepEqual(parsed.models.map((model) => model.id), [
+    'mistral-large-4-0',
+    'mistral-5-0-flash',
+    'mistral-5-0-nano',
+    'deepseek-v4-1-flash-1017',
+  ]);
+
+  const flash = parsed.models.find((model) => model.id === 'mistral-5-0-flash');
+  assert.equal(flash.thinkingLevelMap.off, 'low');
+  assert.equal(flash.thinkingLevelMap.xhigh, 'max');
+  assert.equal(normalizeThinking(flash.id, 'minimal', getModelThinkingLevels(flash.id, parsed.models)), 'low');
+
+  const deepseek = parsed.models.find((model) => model.id === 'deepseek-v4-1-flash-1017');
+  assert.equal(deepseek.thinkingLevelMap.off, 'off');
+  assert.equal(deepseek.thinkingLevelMap.minimal, 'low');
+  assert.equal(normalizeThinking(deepseek.id, 'off', getModelThinkingLevels(deepseek.id, parsed.models)), 'off');
+  assert.equal(parseModelCatalog([]).source, 'fallback');
+
+  const tmp = makeTempDir();
+  try {
+    const mockAcp = createMockAcp(tmp, makeDynamicModelOption());
+    const fetched = await fetchModelCatalog({ acpExe: mockAcp, cwd: tmp, timeoutMs: 5000 });
+    assert.equal(fetched.source, 'acp');
+    assert.deepEqual(fetched.models.map((model) => model.id), parsed.models.map((model) => model.id));
+
+    const fallback = await loadModelCatalog({ acpExe: '' });
+    assert.equal(fallback.source, 'fallback');
+    assert.ok(fallback.error);
+    assert.deepEqual(fallback.models.map((model) => model.id), MODELS.map((model) => model.id));
+  } finally {
+    await stopChildAndClean(null, tmp);
   }
 });
 
@@ -904,7 +1001,7 @@ test('pibop-secrets: store file, masked status, bearer matching, and env precede
 
 test('pibop-openai-bridge: health, models, streaming, tool forwarding, and history rewind', async () => {
   const tmp = makeTempDir();
-  const mockAcp = createMockAcp(tmp);
+  const mockAcp = createMockAcp(tmp, makeDynamicModelOption());
   const usageLog = path.join(tmp, 'openai-usage.jsonl');
   const port = 18787 + Math.floor(Math.random() * 1000);
   const clientToken = 'client-token-test';
@@ -955,7 +1052,13 @@ test('pibop-openai-bridge: health, models, streaming, tool forwarding, and histo
     const auth = { authorization: `Bearer ${clientToken}` };
 
     const models = await httpRequest({ port, urlPath: '/v1/models', headers: auth });
-    assert.equal(JSON.parse(models.text).data.length, MODELS.length);
+    // Discovered live from the mock's dynamic option (flat entries + a select group).
+    assert.deepEqual(JSON.parse(models.text).data.map((m) => m.id), [
+      'mistral-large-4-0',
+      'mistral-5-0-flash',
+      'mistral-5-0-nano',
+      'deepseek-v4-1-flash-1017',
+    ]);
 
     // --- credentials admin interface
     const page = await httpRequest({ port, urlPath: '/admin' });
@@ -1292,8 +1395,8 @@ test('pibop-installer: install, preserve existing pi configs, doctor, idempotenc
     assert.ok(settings.extensions.includes('/some/other/ext.ts'));
     assert.ok(settings.extensions.some((e) => e.endsWith('remember-model.ts')));
     assert.ok(settings.enabledModels.includes('custom/custom-1'));
-    assert.ok(settings.enabledModels.includes('vibe/mistral-large-4'));
-    assert.ok(!settings.enabledModels.includes('vibe/mistral-5'), 'a model that left the catalog is dropped');
+    assert.ok(settings.enabledModels.includes('vibe/mistral-large-4-0'), 'discovered ids are what Vibe serves');
+    assert.ok(!settings.enabledModels.includes('vibe/mistral-5'), 'a model outside the discovery is rewritten');
 
     // Second install is idempotent
     const res2 = await installPiBop({
@@ -1426,6 +1529,71 @@ test('pibop-installer: a stale vibe default is replaced, an aliased one follows 
   } finally {
     delete process.env.PIBOP_SECRETS_FILE;
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+
+  // A live discovery from ACP is authoritative: the discovered catalog lands in
+  // models.json and settings.json, and a default that no catalog runs is replaced by the
+  // catalog's current model. A default that either catalog can still load is kept.
+  {
+    const tmp = makeTempDir();
+    const piDir = path.join(tmp, '.pi', 'agent');
+    const mockAcp = createMockAcp(tmp, makeDynamicModelOption());
+    fs.mkdirSync(piDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(piDir, 'models.json'),
+      JSON.stringify({ providers: { custom: { baseUrl: 'http://example.invalid' } } }, null, 2) + '\n',
+    );
+    fs.writeFileSync(
+      path.join(piDir, 'settings.json'),
+      JSON.stringify(
+        {
+          defaultProvider: 'vibe',
+          defaultModel: 'mistral-large-3',
+          extensions: ['/some/other/ext.ts'],
+          enabledModels: ['vibe/retired-model', 'custom/custom-1'],
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    const options = {
+      repoRoot: REPO_ROOT,
+      piAgentDir: piDir,
+      vibeAcpPath: mockAcp,
+      installService: false,
+      startServer: false,
+    };
+    try {
+      process.env.PIBOP_SECRETS_FILE = path.join(tmp, 'secrets.json');
+      // A placeholder client token, so the real secrets file is never read or written.
+      process.env.PIBOP_MODEL_TOKEN = 'dyn-test-token';
+      const result = await installPiBop(options);
+      assert.equal(result.catalog.source, 'acp');
+      assert.equal(result.catalog.defaultModel, 'mistral-5-0-flash');
+
+      const models = JSON.parse(fs.readFileSync(path.join(piDir, 'models.json'), 'utf8'));
+      assert.ok(models.providers.custom, 'unrelated provider preserved');
+      assert.deepEqual(
+        models.providers.vibe.models.map((m) => m.id),
+        ['mistral-large-4-0', 'mistral-5-0-flash', 'mistral-5-0-nano', 'deepseek-v4-1-flash-1017'],
+      );
+
+      const settings = JSON.parse(fs.readFileSync(path.join(piDir, 'settings.json'), 'utf8'));
+      assert.equal(settings.defaultModel, 'mistral-5-0-flash');
+      assert.deepEqual(settings.extensions, ['/some/other/ext.ts', path.join(REPO_ROOT, 'src', 'remember-model.ts')]);
+      assert.ok(settings.enabledModels.includes('custom/custom-1'), 'non-vibe entries kept');
+      assert.ok(!settings.enabledModels.includes('vibe/retired-model'), 'stale vibe entry rewritten');
+      assert.ok(settings.enabledModels.includes('vibe/mistral-5-0-nano'), 'grouped ACP option flattened');
+
+      // Second install is idempotent: same discovered catalog, nothing rewritten.
+      const second = await installPiBop(options);
+      assert.equal(second.files.models.changed, false);
+      assert.equal(second.files.settings.changed, false);
+    } finally {
+      delete process.env.PIBOP_SECRETS_FILE;
+      delete process.env.PIBOP_MODEL_TOKEN;
+      await stopChildAndClean(null, tmp);
+    }
   }
 
   // The bridge records its pid only when told where, so `pibop stop` and `pibop status`

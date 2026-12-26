@@ -91,7 +91,7 @@ ${c.bold('Options (install / start / status / doctor):')}
   --vibe-acp <path>   Explicit path to vibe-acp executable
   --pi-dir <dir>      Custom pi agent config directory (default: ~/.pi/agent)
   --cwd <dir>         Default working directory for Vibe sessions
-  --default           Set vibe/${DEFAULT_MODEL} as pi's default model
+  --default           Set the current Vibe catalog model as pi's default model (offline fallback: vibe/${DEFAULT_MODEL})
   --no-service        Skip registering OS login autostart service
   --no-start          Configure pi without starting the background server
 
@@ -154,7 +154,10 @@ async function main() {
       const mark = (ok) => (ok ? c.green('[ok]') : c.gold('[warn]'));
       console.log(`${mark(true)} pi config dir : ${res.piAgentDir}`);
       console.log(`${mark(true)} MCP bridge    : ${res.files.mcp.path} ${res.files.mcp.changed ? '(updated)' : '(up to date)'}`);
-      console.log(`${mark(true)} Model catalog : ${res.files.models.path} ${res.files.models.changed ? '(updated)' : '(up to date)'}`);
+      console.log(`${mark(true)} Model catalog : ${res.files.models.path} ${res.files.models.changed ? '(updated)' : '(up to date)'} (${res.catalog.count} models, ${res.catalog.source})`);
+      if (res.catalog.error) {
+        console.log(`${mark(false)} Catalog discovery: ${res.catalog.error} (using static fallback)`);
+      }
       console.log(`${mark(true)} Settings/ext  : ${res.files.settings.path} ${res.files.settings.changed ? '(updated)' : '(up to date)'}`);
       console.log(
         `${mark(res.vibeAcpFound)} vibe-acp      : ${res.vibeAcpPath}` +
@@ -176,7 +179,7 @@ async function main() {
       }
 
       console.log('\n' + c.bold('Next steps:'));
-      console.log(`  pi --model vibe/${DEFAULT_MODEL}`);
+      console.log(`  pi --model vibe/${res.catalog.defaultModel}`);
       console.log('  pibop doctor');
       console.log('\n' + c.dim('See you, space piboy.'));
       break;

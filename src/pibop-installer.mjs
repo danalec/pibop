@@ -22,6 +22,7 @@ import {
   resolvePiAgentDir,
 } from './pibop-shared.mjs';
 import { resolveClientToken } from './pibop-secrets.mjs';
+import { loadModelCatalog } from './pibop-catalog.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -531,6 +532,9 @@ export async function installPiBop(opts = {}) {
   const setDefault = Boolean(opts.setDefault);
   const installService = opts.installService !== false;
   const autoStart = opts.startServer !== false;
+  const catalog = await loadModelCatalog({ acpExe: vibeAcpPath, cwd });
+  const models = catalog.models;
+  const defaultModel = catalog.defaultModel || DEFAULT_MODEL;
 
   const mcpBridgePath = path.join(repoRoot, 'src', 'pibop-mcp-bridge.mjs');
   const extensionPath = path.join(repoRoot, 'src', 'remember-model.ts');
@@ -562,7 +566,7 @@ export async function installPiBop(opts = {}) {
   if (!modelsState.data.providers || typeof modelsState.data.providers !== 'object') {
     modelsState.data.providers = {};
   }
-  modelsState.data.providers.vibe = buildModelProviderEntry({ host, port, apiKey: resolveClientToken().token });
+  modelsState.data.providers.vibe = buildModelProviderEntry({ host, port, apiKey: resolveClientToken().token, models });
   const modelsWrite = writeJsonWithBackup(modelsPath, modelsState.data);
 
   // 3. ~/.pi/agent/settings.json
@@ -575,24 +579,36 @@ export async function installPiBop(opts = {}) {
   filteredExts.push(extensionPath);
   settings.extensions = filteredExts;
 
-  const modelIds = buildEnabledModels();
-  // A vibe/* model that left the catalog (renamed, retired) would fail to load in pi.
+  const modelIds = buildEnabledModels(models);
   const existingModels = Array.isArray(settings.enabledModels) ? settings.enabledModels : [];
-  const mergedModels = existingModels.filter(
-    (m) => typeof m !== 'string' || !m.startsWith('vibe/') || modelIds.includes(m),
-  );
+  // A successful ACP discovery is authoritative for PiBop's own provider, so every vibe/*
+  // entry is rewritten. With the offline fallback, only vibe/* models that left the static
+  // catalog are pruned (they would fail to load in pi).
+  const mergedModels =
+    catalog.source === 'acp'
+      ? existingModels.filter((m) => typeof m !== 'string' || !m.startsWith('vibe/'))
+      : existingModels.filter(
+          (m) => typeof m !== 'string' || !m.startsWith('vibe/') || modelIds.includes(m),
+        );
   for (const modelId of modelIds) {
     if (!mergedModels.includes(modelId)) mergedModels.push(modelId);
   }
   settings.enabledModels = mergedModels;
 
-  // Only a default pi could not load is replaced. One naming a current model by an alias or
-  // a Vibe id (mistral-5) becomes that model's catalog id, so the choice survives.
-  const vibeDefaultId = settings.defaultProvider === 'vibe' ? catalogModelId(settings.defaultModel) : null;
+  // Only a default pi could not load is replaced. One naming a model the catalog runs — by
+  // its id, a Vibe id, or an alias (mistral-5) — becomes that model's id, so the choice
+  // survives; anything else falls back to the catalog's default.
+  const discoveredIds = models.map((m) => m.id);
+  const vibeDefaultId =
+    settings.defaultProvider === 'vibe'
+      ? discoveredIds.includes(settings.defaultModel)
+        ? settings.defaultModel
+        : catalogModelId(settings.defaultModel)
+      : null;
   const staleDefault = settings.defaultProvider === 'vibe' && !vibeDefaultId;
   if (setDefault || staleDefault || (!settings.defaultProvider && !settings.defaultModel)) {
     settings.defaultProvider = 'vibe';
-    settings.defaultModel = DEFAULT_MODEL;
+    settings.defaultModel = defaultModel;
   } else if (vibeDefaultId) {
     settings.defaultModel = vibeDefaultId;
   }
@@ -639,6 +655,12 @@ export async function installPiBop(opts = {}) {
     piAgentDir,
     nodePath,
     vibeAcpPath,
+    catalog: {
+      source: catalog.source,
+      defaultModel,
+      count: models.length,
+      error: catalog.error || null,
+    },
     vibeAcpFound: fs.existsSync(vibeAcpPath),
     host,
     port,

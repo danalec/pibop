@@ -60,10 +60,11 @@ pibop install
 ### What the installer does
 
 - Safely backs up and merges `~/.pi/agent/mcp.json`, `~/.pi/agent/models.json`, and `~/.pi/agent/settings.json` (preserving all existing servers, providers, and models). These files carry keys, so backups are written owner-only (`0600`).
-- Registers `providers.vibe` with the model bridge's client token; the bridge answers `401` to any other key. `vibe/*` entries for models that have left the catalog are dropped; a default model known by an old name (`mistral-5`) follows it to its current id.
+- Discovers all models advertised by Vibe over ACP and writes the same catalog to `~/.pi/agent/models.json` and `settings.json` (with the built-in list as an offline fallback).
+- Registers `providers.vibe` with the model bridge's client token; the bridge answers `401` to any other key. A default model known by an old name (`mistral-5`) follows it to its current id.
 - Registers login autostart (`systemd --user` on Linux, `launchd` on macOS, hidden Startup launcher on Windows; pass `--no-service` to skip).
 - Starts the local model bridge and verifies `http://127.0.0.1:8787/health`. The bridge records its pid file however it is started (login launcher, service manager, `pibop serve`), so `pibop stop` and `pibop status` work for all of them.
-- Pass `--default` to make `vibe/deepseek-v4.1-flash` your default `pi` model immediately.
+- Pass `--default` to make the current model from the discovered Vibe catalog your default `pi` model immediately.
 
 To remove everything cleanly later:
 
@@ -78,23 +79,14 @@ pibop uninstall
 ### Use Vibe directly as a `pi` model
 
 ```bash
-pi --model vibe/mistral-large-4
-pi --model vibe/mistral-5-flash --thinking high
-pi --model vibe/deepseek-v4.1-flash --thinking low
 pi --list-models vibe
+pi --model vibe/<model-id>
+pi --model vibe/<model-id> --thinking low
 ```
 
-Included models: `mistral-5-flash`, `mistral-large-4`, `deepseek-v4.1-flash`, `mistral-medium-3.5`, `zai-glm-5-3`, `zai-glm-5-3-flash`.
+The model IDs come from Vibe's current ACP catalog. The same catalog is available at `GET http://127.0.0.1:8787/v1/models`; the bridge caches it for five minutes, refreshes it on demand after that, and updates it after new ACP sessions. Run `pibop install` again to refresh the static snapshot in Pi's `models.json` and `settings.json`. If ACP is unavailable, PiBop keeps its built-in fallback catalog.
 
-### Model names and thinking levels
-
-| PiBop | Vibe id | Thinking levels |
-|---|---|---|
-| `mistral-5-flash` (`mistral-5` for short) | `mistral-5-0-flash` | low, high, max |
-| `deepseek-v4.1-flash` | `deepseek-v4-1-flash-1017` | off, low, high, max |
-| `mistral-large-4` | `mistral-large-4-0` | low, medium, high |
-| `mistral-medium-3.5` | `mistral-medium-latest` | off, high |
-| `zai-glm-5-3`, `zai-glm-5-3-flash` | same | low, high, max |
+The fallback catalog is `mistral-5-flash` (`mistral-5` for short), `mistral-large-4`, `deepseek-v4.1-flash`, `mistral-medium-3.5`, `zai-glm-5-3`, `zai-glm-5-3-flash`.
 
 - Vibe's own ids and aliases are accepted wherever a model is named (`--model`, the `model` argument of `pibop_new` / `pibop_prompt`, the OpenAI `model` field). A `[[models]]` alias from `~/.vibe/config.toml` is preferred over the server id.
 - A thinking level the model does not have becomes the nearest one it does (`medium` on Mistral 5 → `low`), so a turn is never rejected with a 400.
@@ -261,6 +253,7 @@ pibop/
 │   └── pibop-model-server.sh   # Linux/macOS foreground launcher
 ├── src/
 │   ├── pibop-shared.mjs        # Shared config, vibe-acp discovery, usage logging
+│   ├── pibop-catalog.mjs       # Dynamic ACP model catalog + offline fallback
 │   ├── pibop-secrets.mjs       # Secrets store (Mistral key + admin/client tokens)
 │   ├── pibop-admin.mjs         # /admin HTTP credentials UI + API
 │   ├── pibop-mcp-bridge.mjs    # MCP stdio/HTTP server → ACP client
