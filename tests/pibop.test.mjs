@@ -861,7 +861,9 @@ test('pibop-mcp-bridge: model ids resolve to what vibe-acp runs and thinking lev
       await stopChildAndClean(poisoned.child, null);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    // The mock ACP children and the HTTP listener above share this dir; on Windows a
+    // just-killed child can hold the dir a moment longer, so removal tolerates a busy fs.
+    await stopChildAndClean(null, tmp);
   }
 });
 
